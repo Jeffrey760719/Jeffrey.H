@@ -104,6 +104,11 @@ function App() {
     try {
       const codes = stocks.slice(0,5).map(x=>x.code).join(",");
       const j = await getJson(API+"/quote?code="+encodeURIComponent(codes));
+      if (j.stale || j.degraded) {
+        setQuotes({});
+        setApiMessage("行情源返回滞后或降级数据，本轮不使用该报价触发预警。");
+        return {};
+      }
       const rows = Array.isArray(j.data) ? j.data : [];
       const map = {};
       rows.forEach((r,index) => {
@@ -212,6 +217,7 @@ function App() {
           if (!cached || cached.quoteDate!==quoteDate) {
             try {
               const kj=await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=30");
+              if (kj.stale || kj.degraded) throw new Error("昨收数据滞后");
               const bars=Array.isArray(kj.data)?kj.data:[];
               const previous=bars.filter(row=>String(row.date||"").slice(0,10)<quoteDate && Number(row.last)>0)
                 .sort((a,b)=>String(b.date).localeCompare(String(a.date)))[0];
