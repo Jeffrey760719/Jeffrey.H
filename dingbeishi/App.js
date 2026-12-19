@@ -10,8 +10,8 @@ const initialStocks = [
 ];
 const fmt = (v, n=2) => Number.isFinite(Number(v)) ? Number(v).toFixed(n) : "--";
 const marketCode = (v) => {
-  const s = String(v || "").trim().toLowerCase().replace(/\\D/g,"");
-  if (!/^\\d{6}$/.test(s)) return "";
+  const s = String(v || "").trim().toLowerCase().replace(/\D/g,"");
+  if (!/^\d{6}$/.test(s)) return "";
   if (s.startsWith("6")) return "sh"+s;
   if (s.startsWith("0") || s.startsWith("3")) return "sz"+s;
   if (s.startsWith("4") || s.startsWith("8")) return "bj"+s;
@@ -54,6 +54,7 @@ function App() {
   const [alertCode,setAlertCode] = useState("");
   const [alertPrice,setAlertPrice] = useState("");
   const [alerts,setAlerts] = useState({});
+  const [triggered,setTriggered] = useState({});
   const [boards,setBoards] = useState(["沪深主板"]);
   const [condition,setCondition] = useState("均线平行向上");
   const [maDays,setMaDays] = useState(["3","7","20","30","60"]);
@@ -117,6 +118,20 @@ function App() {
     } catch(e) { setApiMessage("K线获取提示："+e.message); }
     finally { setBusy(false); }
   };
+  useEffect(()=>{
+    const ms = monitor==="30秒"?30000:monitor==="1分钟"?60000:monitor==="3分钟"?180000:monitor==="5分钟"?300000:600000;
+    const id=setInterval(()=>{
+      Object.entries(alerts).forEach(([code,target])=>{
+        const price=Number(quotes[code]?.last);
+        if(price>0 && price>=Number(target) && !triggered[code]){
+          setTriggered(v=>({...v,[code]:true}));
+          Alert.alert("定北石价格提醒",code+" 已达到或超过设置价格 ¥"+fmt(target)+"。请核对行情时间。");
+        }
+      });
+    },ms);
+    return ()=>clearInterval(id);
+  },[monitor,alerts,quotes,triggered]);
+
   const addStock = () => {
     const code=marketCode(newCode);
     if (!code) { Alert.alert("代码格式","请输入6位沪深北A股代码。"); return; }
@@ -159,9 +174,9 @@ function App() {
     </Section>
     <Section title="价格预警">
       <Text style={s.muted}>已设置的目标价（当前版本为基础价格提醒；MA/BOLL联动将在下一阶段接入）</Text>
-      {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><Text key={code} style={s.infoLine}>{code}　目标价 ¥{fmt(p)}</Text>)}
+      {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><Text key={code} style={s.infoLine}>{code}　目标价 ¥{fmt(p)}　{triggered[code]?"已触发":"监控中"}</Text>)}\n      <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={alertCode===x.code} onPress={()=>setAlertCode(x.code)}/>)}</View>\n      <View style={s.addRow}><TextInput value={alertPrice} onChangeText={setAlertPrice} placeholder="目标价格（元）" placeholderTextColor={C.muted} keyboardType="decimal-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={saveAlert}><Text style={s.goldButtonText}>保存预警</Text></TouchableOpacity></View>
       <View style={s.inline}><Text style={s.muted}>监控检查间隔</Text>{["30秒","1分钟","3分钟","5分钟","10分钟"].map(x=><Pill key={x} label={x} active={monitor===x} onPress={()=>setMonitor(x)}/>)}</View>
-      <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。选择更短检查间隔不会让上游行情变得更实时。</Text>
+      <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。监控计时器按所选间隔检查已缓存报价；免费数据源约每5分钟更新一次，提醒不代表逐笔实时行情。</Text>
     </Section>
     <Text style={s.foot}>数据更新：{lastUpdate || "等待首次连接"} · 免费行情存在延迟及额度限制</Text>
   </ScrollView>;
