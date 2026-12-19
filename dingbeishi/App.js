@@ -65,6 +65,7 @@ function App() {
   const [simCash,setSimCash] = useState(100000);
   const [busy,setBusy] = useState(false);
   const [scanResults,setScanResults] = useState([]);
+  const [scanBoards,setScanBoards] = useState(["沪深主板","创业板","科创板","北交所"]);
   const [scanLoading,setScanLoading] = useState(false);
 
   const refreshQuotes = async () => {
@@ -155,20 +156,30 @@ function App() {
   const bollStd=closes.length>=20 ? Math.sqrt(closes.slice(-20).reduce((a,b)=>a+Math.pow(b-bollMid,2),0)/20) : null;
 
   const executeScan = async () => {
-    if (!stocks.length) return Alert.alert("选股提示","请先添加自选股，再执行指标扫描。");
+    const inBoards = stocks.filter(stock => {
+      const code = stock.code || "";
+      if (code.startsWith("bj")) return scanBoards.includes("北交所");
+      if (code.startsWith("sh68")) return scanBoards.includes("科创板");
+      if (code.startsWith("sz30")) return scanBoards.includes("创业板");
+      if (code.startsWith("sh60") || code.startsWith("sz00")) return scanBoards.includes("沪深主板");
+      return false;
+    });
+    if (!scanBoards.length) return Alert.alert("选股范围","请至少选择一个板块。");
+    if (!inBoards.length) return Alert.alert("没有可扫描股票","当前自选股中没有属于所选板块的股票。");
     setScanLoading(true);
     setScanResults([]);
     const periods = maDays.map(x=>Math.max(2,Math.min(120,parseInt(x,10)||0)));
     const required = condition.startsWith("2条")?2:condition.startsWith("3条")?3:condition.startsWith("4条")?4:condition.startsWith("5条")?5:0;
     const results = [];
+    let failed = 0;
     try {
-      for (const stock of stocks) {
+      for (const stock of inBoards) {
         try {
           const j = await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=80");
           const rows = Array.isArray(j.data)?j.data:[];
           const closes = rows.slice().reverse().map(x=>Number(x.last || x.close)).filter(v=>Number.isFinite(v)&&v>0);
-          if (closes.length < 22) continue;
-          const average = (arr,n) => arr.length>=n?arr.slice(-n).reduce((a,b)=>a+b,0)/n:null;
+          if (closes.length < 22) { failed++; continue; }
+          const average = (arr,n) => arr.length>=n?arr.slice(-n).reduce((sum,v)=>sum+v,0)/n:null;
           const currentMAs = periods.map(n=>average(closes,n));
           const previousMAs = periods.map(n=>average(closes.slice(0,-1),n));
           const valid = currentMAs.map((v,i)=>({v,p:previousMAs[i]})).filter(x=>x.v!=null&&x.p!=null);
@@ -180,14 +191,14 @@ function App() {
           const width = mid>0?(4*sd/mid)*100:999;
           let matched = false;
           if (condition.includes("平行向上")) matched = risingCount >= (required || 2);
-          else if (condition.includes("箱体")) matched = width <= 12 && Math.abs((mid-prevMid)/prevMid) <= 0.025;
+          else if (condition.includes("箱体")) matched = width <= 12 && prevMid>0 && Math.abs((mid-prevMid)/prevMid) <= 0.025;
           else if (condition.includes("BOLL向上")) matched = mid>prevMid;
           else matched = risingCount >= 2;
           if (matched) results.push({code:stock.code,name:stock.name,price:closes[closes.length-1],maCount:risingCount,bollWidth:width});
-        } catch(e) {}
+        } catch(e) { failed++; }
       }
       setScanResults(results);
-      Alert.alert("扫描完成","已扫描自选股 "+stocks.length+" 只，符合当前条件 "+results.length+" 只。此版本扫描范围为自选股，不代表全市场。");
+      Alert.alert("扫描完成","本次扫描自选股 "+inBoards.length+" 只，符合条件 "+results.length+" 只。未取得足够日K数据："+failed+" 只。");
     } finally { setScanLoading(false); }
   };
 
@@ -240,7 +251,7 @@ function App() {
 
   const renderPicker = () => <ScrollView contentContainerStyle={s.content}>
     <Text style={s.pageTitle}>选股器</Text>
-    <Section title="选股范围（可多选）"><View style={s.wrap}>{["沪深主板","创业板","科创板","北交所"].map(x=><Pill key={x} label={x} active={boards.includes(x)} onPress={()=>setBoards(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x])}/>)}</View></Section>
+    <Section title="选股范围（自选股内筛选）"><View style={s.wrap}>{["沪深主板","创业板","科创板","北交所"].map(x=><Pill key={x} label={x} active={scanBoards.includes(x)} onPress={()=>setScanBoards(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x])}/>)}</View><Text style={s.note}>当前免费版只扫描已加入自选股的股票。全市场股票清单接口属于付费端点，暂不自动调用，避免产生费用。</Text></Section>
     <Section title="均线条件"><View style={s.wrap}>{["3","7","20","30","60"].map((x,i)=><View key={x} style={s.dayChip}><Text style={s.muted}>MA</Text><TextInput value={maDays[i]} onChangeText={v=>setMaDays(old=>old.map((d,k)=>k===i?v:d))} keyboardType="number-pad" style={s.dayInput}/></View>)}</View>
       {["2条均线平行向上","3条均线平行向上","4条均线平行向上","5条均线平行向上","均线箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}
     </Section>
