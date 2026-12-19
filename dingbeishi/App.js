@@ -1,4 +1,5 @@
-import React, {useEffect, useMemo, useState} from "react";
+import React, {useEffect, useMemo, useRef, useState} from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {Alert, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View, ActivityIndicator} from "react-native";
 
 const API = "https://api.ashareapi.com/v1";
@@ -38,6 +39,23 @@ function StockRow({item, onPress, onAlert}) {
     <TouchableOpacity style={s.alertButton} onPress={onAlert}><Text style={{color:C.gold,fontSize:12}}>预警</Text></TouchableOpacity>
   </TouchableOpacity>;
 }
+
+const calcIndicatorValues = (rows) => {
+  const closes = (Array.isArray(rows) ? rows : []).slice().reverse()
+    .map(x => Number(x.last || x.close)).filter(v => Number.isFinite(v) && v > 0);
+  const avg = (n) => closes.length >= n ? closes.slice(-n).reduce((a,b)=>a+b,0)/n : null;
+  const mid = avg(20);
+  const tail = closes.slice(-20);
+  const sd = tail.length === 20 && mid != null
+    ? Math.sqrt(tail.reduce((sum,v)=>sum+Math.pow(v-mid,2),0)/20) : null;
+  return {
+    "MA3":avg(3),"MA7":avg(7),"MA20":mid,"MA30":avg(30),"MA60":avg(60),
+    "BOLL上轨":mid!=null&&sd!=null?mid+2*sd:null,
+    "BOLL中轨":mid,
+    "BOLL下轨":mid!=null&&sd!=null?mid-2*sd:null
+  };
+};
+
 function App() {
   const [tab,setTab] = useState("自选股");
   const [stocks,setStocks] = useState(initialStocks);
@@ -67,6 +85,14 @@ function App() {
   const [scanResults,setScanResults] = useState([]);
   const [scanBoards,setScanBoards] = useState(["沪深主板","创业板","科创板","北交所"]);
   const [scanLoading,setScanLoading] = useState(false);
+  const [indicatorAlerts,setIndicatorAlerts] = useState([]);
+  const [indicatorCode,setIndicatorCode] = useState(initialStocks[0].code);
+  const [indicatorName,setIndicatorName] = useState("MA20");
+  const [indicatorDirection,setIndicatorDirection] = useState("向上触及");
+  const [indicatorBelow,setIndicatorBelow] = useState("1");
+  const [indicatorAbove,setIndicatorAbove] = useState("1");
+  const [storageReady,setStorageReady] = useState(false);
+  const lastQuotePrices = useRef({});
 
   const refreshQuotes = async () => {
     if (!stocks.length) return;
@@ -94,7 +120,39 @@ function App() {
     } finally { setLoading(false); }
   };
 
-  useEffect(()=>{ refreshQuotes(); },[]);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const [savedStocks,savedAlerts,savedMonitor,savedIndicatorAlerts] = await Promise.all([
+          AsyncStorage.getItem("dingbeishi_stocks"),
+          AsyncStorage.getItem("dingbeishi_price_alerts"),
+          AsyncStorage.getItem("dingbeishi_monitor"),
+          AsyncStorage.getItem("dingbeishi_indicator_alerts")
+        ]);
+        if (!alive) return;
+        if (savedStocks) { const parsed=JSON.parse(savedStocks); if (Array.isArray(parsed)) setStocks(parsed); }
+        if (savedAlerts) { const parsed=JSON.parse(savedAlerts); if (parsed && typeof parsed==="object") setAlerts(parsed); }
+        if (savedMonitor) setMonitor(savedMonitor);
+        if (savedIndicatorAlerts) { const parsed=JSON.parse(savedIndicatorAlerts); if (Array.isArray(parsed)) setIndicatorAlerts(parsed); }
+      } catch(e) { setApiMessage("本机设置读取失败，当前使用默认设置。"); }
+      finally { if (alive) setStorageReady(true); }
+    })();
+    return () => { alive=false; };
+  }, []);
+
+  useEffect(() => {
+    if (!storageReady) return;
+    AsyncStorage.multiSet([
+      ["dingbeishi_stocks",JSON.stringify(stocks)],
+      ["dingbeishi_price_alerts",JSON.stringify(alerts)],
+      ["dingbeishi_monitor",monitor],
+      ["dingbeishi_indicator_alerts",JSON.stringify(indicatorAlerts)]
+    ]).catch(()=>setApiMessage("本机设置保存失败，请稍后重试。"));
+  }, [storageReady,stocks,alerts,monitor,indicatorAlerts]);
+
+  useEffect(()=>{ if (storageReady) refreshQuotes(); },[storageReady]);
   useEffect(()=>{
     const id = setInterval(()=>{ if (tab !== "个股详情") refreshQuotes(); },300000);
     return ()=>clearInterval(id);
@@ -131,9 +189,23 @@ function App() {
           Alert.alert("定北石价格提醒",code+" 已达到或超过设置价格 ¥"+fmt(target)+"。请核对行情时间。");
         }
       });
+      indicatorAlerts.forEach(rule=>{
+        if (!rule.enabled || triggered["indicator:"+rule.id]) return;
+        const price=Number(quotes[rule.code]?.last);
+        const previous=Number(lastQuotePrices.current[rule.code]);
+        if (!(price>0) || !(previous>0)) return;
+        const low=rule.reference*(1-Number(rule.below||0)/100);
+        const high=rule.reference*(1+Number(rule.above||0)/100);
+        const crossed=rule.direction==="向上触及" ? previous<low && price>=low : previous>high && price<=high;
+        if (crossed) {
+          setTriggered(v=>({...v,["indicator:"+rule.id]:true}));
+          Alert.alert("定北石指标预警",rule.name+"（"+rule.code+"）报价已"+rule.direction+" "+rule.indicator+"参考区间。请核对行情日期与报价时间。");
+        }
+      });
+      Object.keys(quotes).forEach(code=>{ const price=Number(quotes[code]?.last); if(price>0) lastQuotePrices.current[code]=price; });
     },ms);
     return ()=>clearInterval(id);
-  },[monitor,alerts,quotes,triggered]);
+  },[monitor,alerts,quotes,triggered,indicatorAlerts]);
 
   const addStock = () => {
     const code=marketCode(newCode);
@@ -146,8 +218,29 @@ function App() {
   const saveAlert = () => {
     const p=Number(alertPrice);
     if (!alertCode || !(p>0)) return Alert.alert("设置提示","请选择股票并输入大于0的价格。");
-    setAlerts(v=>({...v,[alertCode]:p})); setTriggered(v=>({...v,[alertCode]:false})); setAlertPrice(""); Alert.alert("已保存","价格预警条件已保存在本次运行状态中。");
+    setAlerts(v=>({...v,[alertCode]:p})); setTriggered(v=>({...v,[alertCode]:false})); setAlertPrice(""); Alert.alert("已保存","价格预警条件已保存到本机。");
   };
+
+  const saveIndicatorAlert = async () => {
+    const stock=stocks.find(x=>x.code===indicatorCode);
+    if (!stock) return Alert.alert("设置提示","请先选择一只自选股。");
+    const below=Number(indicatorBelow), above=Number(indicatorAbove);
+    if (!Number.isFinite(below)||!Number.isFinite(above)||below<0||above<0||below>20||above>20)
+      return Alert.alert("偏差范围","上下偏差请输入0到20之间的百分比。");
+    try {
+      setBusy(true);
+      const j=await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=80");
+      const values=calcIndicatorValues(j.data);
+      const reference=values[indicatorName];
+      if (!(Number(reference)>0)) return Alert.alert("指标数据不足","该股票暂时没有足够日K数据计算 "+indicatorName+"。");
+      const rule={id:stock.code+"_"+indicatorName+"_"+Date.now(),code:stock.code,name:stock.name,indicator:indicatorName,reference:Number(reference),below,above,direction:indicatorDirection,enabled:true};
+      setIndicatorAlerts(v=>[...v,rule]);
+      setTriggered(v=>({...v,["indicator:"+rule.id]:false}));
+      Alert.alert("已保存","指标参考价 ¥"+fmt(reference)+" 已保存到本机。提醒将使用报价缓存进行区间触及检查。");
+    } catch(e) { Alert.alert("设置失败","暂时无法读取日K指标数据："+e.message); }
+    finally { setBusy(false); }
+  };
+
   const watchRows = stocks.map(x=>({...x,...quotes[x.code]}));
   const sorted = [...watchRows].sort((a,b)=>(Number(b.change)||0)-(Number(a.change)||0));
   const closes = klines.slice().reverse().map(x=>Number(x.last)).filter(Number.isFinite);
@@ -220,10 +313,25 @@ function App() {
       <View style={s.addRow}><TextInput value={newCode} onChangeText={setNewCode} placeholder="输入6位股票代码" placeholderTextColor={C.muted} keyboardType="number-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={addStock}><Text style={s.goldButtonText}>添加</Text></TouchableOpacity></View>
     </Section>
     <Section title="价格预警">
-      <Text style={s.muted}>已设置的目标价（当前版本为基础价格提醒；MA/BOLL联动将在下一阶段接入）</Text>
+      <Text style={s.muted}>已设置的目标价（价格提醒与MA/BOLL指标预警分开管理）</Text>
       {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><Text key={code} style={s.infoLine}>{code}　目标价 ¥{fmt(p)}　{triggered[code]?"已触发":"监控中"}</Text>)}\n      <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={alertCode===x.code} onPress={()=>setAlertCode(x.code)}/>)}</View>\n      <View style={s.addRow}><TextInput value={alertPrice} onChangeText={setAlertPrice} placeholder="目标价格（元）" placeholderTextColor={C.muted} keyboardType="decimal-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={saveAlert}><Text style={s.goldButtonText}>保存预警</Text></TouchableOpacity></View>
       <View style={s.inline}><Text style={s.muted}>监控检查间隔</Text>{["30秒","1分钟","3分钟","5分钟","10分钟"].map(x=><Pill key={x} label={x} active={monitor===x} onPress={()=>setMonitor(x)}/>)}</View>
-      <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。监控计时器按所选间隔检查已缓存报价；免费数据源约每5分钟更新一次，提醒不代表逐笔实时行情。</Text>
+      <Section title="MA / BOLL 指标预警">
+        <Text style={s.muted}>选择自选股与指标，保存时读取一次日K并固定当时参考价。</Text>
+        <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={indicatorCode===x.code} onPress={()=>setIndicatorCode(x.code)}/>)}</View>
+        <View style={s.wrap}>{["MA3","MA7","MA20","MA30","MA60","BOLL上轨","BOLL中轨","BOLL下轨"].map(x=><Pill key={x} label={x} active={indicatorName===x} onPress={()=>setIndicatorName(x)}/>)}</View>
+        <View style={s.wrap}>{["向上触及","向下触及"].map(x=><Pill key={x} label={x} active={indicatorDirection===x} onPress={()=>setIndicatorDirection(x)}/>)}</View>
+        <View style={s.addRow}>
+          <View style={{flex:1}}><Text style={s.muted}>下偏差 %</Text><TextInput value={indicatorBelow} onChangeText={setIndicatorBelow} keyboardType="decimal-pad" style={s.input}/></View>
+          <View style={{flex:1,marginLeft:8}}><Text style={s.muted}>上偏差 %</Text><TextInput value={indicatorAbove} onChangeText={setIndicatorAbove} keyboardType="decimal-pad" style={s.input}/></View>
+          <TouchableOpacity style={s.goldButton} onPress={saveIndicatorAlert} disabled={busy}><Text style={s.goldButtonText}>保存</Text></TouchableOpacity>
+        </View>
+        {indicatorAlerts.length===0 ? <Text style={s.empty}>暂无MA / BOLL指标预警</Text> : indicatorAlerts.map(rule=><View key={rule.id} style={s.ruleRow}>
+          <View style={{flex:1}}><Text style={s.infoLine}>{rule.name} {rule.code} · {rule.indicator}</Text><Text style={s.muted}>参考 ¥{fmt(rule.reference)} · -{fmt(rule.below)}% / +{fmt(rule.above)}% · {rule.direction}</Text><Text style={s.muted}>{triggered["indicator:"+rule.id]?"已触发":"监控中"}</Text></View>
+          <TouchableOpacity onPress={()=>setIndicatorAlerts(v=>v.filter(x=>x.id!==rule.id))}><Text style={{color:C.red,fontSize:12}}>删除</Text></TouchableOpacity>
+        </View>)}
+      </Section>
+      <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。所选监控间隔只决定检查缓存报价的频率，不会提高行情源刷新速度。指标参考价在保存时计算，之后不会自动跟随新日K变化；需要时请删除后重新设置。</Text>
     </Section>
     <Text style={s.foot}>数据更新：{lastUpdate || "等待首次连接"} · 免费行情存在延迟及额度限制</Text>
   </ScrollView>;
@@ -282,6 +390,6 @@ function App() {
   </SafeAreaView>;
 }
 const s=StyleSheet.create({
- root:{flex:1,backgroundColor:C.bg},main:{flex:1},content:{padding:16,paddingBottom:26},topLine:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:18},brand:{fontSize:27,fontWeight:"800",color:C.gold,letterSpacing:2},subBrand:{color:C.muted,fontSize:11,marginTop:3},pageTitle:{fontSize:23,fontWeight:"800",color:C.gold,marginBottom:18},marketStrip:{backgroundColor:C.panel,borderRadius:10,padding:11,marginBottom:14,borderWidth:1,borderColor:C.line},marketLabel:{fontSize:11,color:C.gold,marginBottom:4},marketText:{fontSize:12,color:C.muted},section:{backgroundColor:C.panel,borderRadius:12,padding:13,marginBottom:13,borderWidth:1,borderColor:C.line},sectionHead:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:10},sectionTitle:{fontSize:15,fontWeight:"700",color:C.text},muted:{color:C.muted,fontSize:12},stockRow:{flexDirection:"row",alignItems:"center",paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.line},stockName:{color:C.text,fontSize:14,fontWeight:"700"},stockCode:{color:C.muted,fontSize:11,marginTop:3},price:{fontSize:17,fontWeight:"800"},change:{fontSize:12,marginTop:3},alertButton:{marginLeft:12,paddingVertical:7,paddingHorizontal:10,borderRadius:7,backgroundColor:"#332A18"},addRow:{flexDirection:"row",alignItems:"center",marginTop:12},input:{flex:1,minHeight:42,color:C.text,backgroundColor:C.panel2,borderColor:C.line,borderWidth:1,borderRadius:8,paddingHorizontal:10,marginVertical:5},goldButton:{backgroundColor:C.gold,paddingHorizontal:15,paddingVertical:11,borderRadius:8,marginLeft:8,alignItems:"center",justifyContent:"center"},goldButtonText:{color:"#11151B",fontWeight:"800",fontSize:12},goldButtonFull:{backgroundColor:C.gold,padding:14,borderRadius:9,alignItems:"center",marginTop:8,marginBottom:12},empty:{color:C.muted,fontSize:12,paddingVertical:12},inline:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:6,marginTop:12},pill:{paddingVertical:7,paddingHorizontal:10,borderRadius:7,borderWidth:1,borderColor:C.line,backgroundColor:C.panel2,marginRight:6,marginBottom:7},pillActive:{borderColor:C.gold,backgroundColor:"#2B2519"},pillText:{color:C.muted,fontSize:11},note:{fontSize:11,color:C.muted,lineHeight:18,marginTop:8},foot:{fontSize:10,color:C.muted,textAlign:"center",marginTop:2},nav:{height:62,backgroundColor:"#0D1219",borderTopWidth:1,borderTopColor:C.line,flexDirection:"row",alignItems:"center",justifyContent:"space-around",paddingBottom:3},navItem:{flex:1,alignItems:"center",justifyContent:"center"},navIcon:{fontSize:20,marginBottom:2},navText:{fontSize:10},back:{color:C.gold,fontSize:13,marginBottom:14},bigPrice:{color:C.gold,fontSize:28,fontWeight:"800",marginTop:8,marginBottom:4},wrap:{flexDirection:"row",flexWrap:"wrap",alignItems:"center"},chartBox:{height:150,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",padding:10,marginBottom:12},barCol:{flex:1,height:"100%",justifyContent:"flex-end",alignItems:"center"},candle:{width:6,borderRadius:2,minHeight:8},infoLine:{color:C.text,fontSize:11,paddingVertical:5},dayChip:{flexDirection:"row",alignItems:"center",backgroundColor:C.panel2,borderRadius:7,paddingHorizontal:7,marginRight:5,marginBottom:8},dayInput:{color:C.text,width:30,padding:4,textAlign:"center"},page:{flex:1}
+ root:{flex:1,backgroundColor:C.bg},main:{flex:1},content:{padding:16,paddingBottom:26},topLine:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:18},brand:{fontSize:27,fontWeight:"800",color:C.gold,letterSpacing:2},subBrand:{color:C.muted,fontSize:11,marginTop:3},pageTitle:{fontSize:23,fontWeight:"800",color:C.gold,marginBottom:18},marketStrip:{backgroundColor:C.panel,borderRadius:10,padding:11,marginBottom:14,borderWidth:1,borderColor:C.line},marketLabel:{fontSize:11,color:C.gold,marginBottom:4},marketText:{fontSize:12,color:C.muted},section:{backgroundColor:C.panel,borderRadius:12,padding:13,marginBottom:13,borderWidth:1,borderColor:C.line},sectionHead:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:10},sectionTitle:{fontSize:15,fontWeight:"700",color:C.text},muted:{color:C.muted,fontSize:12},stockRow:{flexDirection:"row",alignItems:"center",paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.line},stockName:{color:C.text,fontSize:14,fontWeight:"700"},stockCode:{color:C.muted,fontSize:11,marginTop:3},price:{fontSize:17,fontWeight:"800"},change:{fontSize:12,marginTop:3},alertButton:{marginLeft:12,paddingVertical:7,paddingHorizontal:10,borderRadius:7,backgroundColor:"#332A18"},addRow:{flexDirection:"row",alignItems:"center",marginTop:12},input:{flex:1,minHeight:42,color:C.text,backgroundColor:C.panel2,borderColor:C.line,borderWidth:1,borderRadius:8,paddingHorizontal:10,marginVertical:5},goldButton:{backgroundColor:C.gold,paddingHorizontal:15,paddingVertical:11,borderRadius:8,marginLeft:8,alignItems:"center",justifyContent:"center"},goldButtonText:{color:"#11151B",fontWeight:"800",fontSize:12},goldButtonFull:{backgroundColor:C.gold,padding:14,borderRadius:9,alignItems:"center",marginTop:8,marginBottom:12},empty:{color:C.muted,fontSize:12,paddingVertical:12},inline:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:6,marginTop:12},pill:{paddingVertical:7,paddingHorizontal:10,borderRadius:7,borderWidth:1,borderColor:C.line,backgroundColor:C.panel2,marginRight:6,marginBottom:7},pillActive:{borderColor:C.gold,backgroundColor:"#2B2519"},pillText:{color:C.muted,fontSize:11},note:{fontSize:11,color:C.muted,lineHeight:18,marginTop:8},foot:{fontSize:10,color:C.muted,textAlign:"center",marginTop:2},nav:{height:62,backgroundColor:"#0D1219",borderTopWidth:1,borderTopColor:C.line,flexDirection:"row",alignItems:"center",justifyContent:"space-around",paddingBottom:3},navItem:{flex:1,alignItems:"center",justifyContent:"center"},navIcon:{fontSize:20,marginBottom:2},navText:{fontSize:10},back:{color:C.gold,fontSize:13,marginBottom:14},bigPrice:{color:C.gold,fontSize:28,fontWeight:"800",marginTop:8,marginBottom:4},wrap:{flexDirection:"row",flexWrap:"wrap",alignItems:"center"},chartBox:{height:150,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",padding:10,marginBottom:12},barCol:{flex:1,height:"100%",justifyContent:"flex-end",alignItems:"center"},candle:{width:6,borderRadius:2,minHeight:8},infoLine:{color:C.text,fontSize:11,paddingVertical:5},ruleRow:{flexDirection:"row",alignItems:"center",paddingVertical:8,borderBottomWidth:1,borderBottomColor:C.line},dayChip:{flexDirection:"row",alignItems:"center",backgroundColor:C.panel2,borderRadius:7,paddingHorizontal:7,marginRight:5,marginBottom:8},dayInput:{color:C.text,width:30,padding:4,textAlign:"center"},page:{flex:1}
 });
 export default App;
