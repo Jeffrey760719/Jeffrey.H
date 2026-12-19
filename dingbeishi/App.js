@@ -184,34 +184,65 @@ function App() {
     } catch(e) { setApiMessage("K线获取提示："+e.message); }
     finally { setBusy(false); }
   };
+  const indicatorCheckBusy = useRef(false);
   useEffect(()=>{
     const ms = monitor==="30秒"?30000:monitor==="1分钟"?60000:monitor==="3分钟"?180000:monitor==="5分钟"?300000:600000;
-    const id=setInterval(()=>{
-      Object.entries(alerts).forEach(([code,target])=>{
-        const price=Number(quotes[code]?.last);
-        if(price>0 && price>=Number(target) && !triggered[code]){
-          setTriggered(v=>({...v,[code]:true}));
-          Alert.alert("定北石价格提醒",code+" 已达到或超过设置价格 ¥"+fmt(target)+"。请核对行情时间。");
+    let alive = true;
+    const checkAlerts = async () => {
+      if (indicatorCheckBusy.current) return;
+      indicatorCheckBusy.current = true;
+      try {
+        Object.entries(alerts).forEach(([code,target])=>{
+          const price=Number(quotes[code]?.last);
+          if(price>0 && price>=Number(target) && !triggered[code]){
+            setTriggered(v=>({...v,[code]:true}));
+            Alert.alert("定北石价格提醒",code+" 已达到或超过设置价格 ¥"+fmt(target)+"。请核对行情时间。");
+          }
+        });
+
+        const activeRules = indicatorAlerts.filter(rule=>rule.enabled && !triggered["indicator:"+rule.id]);
+        const codes = [...new Set(activeRules.map(rule=>rule.code))];
+        const latestValues = {};
+        for (const code of codes) {
+          try {
+            const j = await getJson(API+"/kline?code="+encodeURIComponent(code)+"&period=day&count=80");
+            latestValues[code] = calcIndicatorValues(j.data);
+          } catch (e) {
+            // 某只股票日K暂时不可用时，保留该规则上次参考值，不用旧值伪装成新计算结果。
+          }
         }
-      });
-      indicatorAlerts.forEach(rule=>{
-        if (!rule.enabled || triggered["indicator:"+rule.id]) return;
-        const price=Number(quotes[rule.code]?.last);
-        const previous=Number(lastQuotePrices.current[rule.code]);
-        if (!(price>0) || !(previous>0)) return;
-        const low=rule.reference*(1-Number(rule.below||0)/100);
-        const high=rule.reference*(1+Number(rule.above||0)/100);
-        const crossed=rule.direction==="向上触及" ? previous<low && price>=low : previous>high && price<=high;
-        if (crossed) {
+        if (!alive) return;
+
+        const updates = {};
+        const fired = [];
+        activeRules.forEach(rule=>{
+          const reference = latestValues[rule.code]?.[rule.indicator];
+          if (!(Number(reference)>0)) return;
+          updates[rule.id] = Number(reference);
+          const price = Number(quotes[rule.code]?.last);
+          const previous = Number(lastQuotePrices.current[rule.code]);
+          if (!(price>0) || !(previous>0)) return;
+          const low = reference*(1-Number(rule.below||0)/100);
+          const high = reference*(1+Number(rule.above||0)/100);
+          const crossed = rule.direction==="向上触及" ? previous<low && price>=low : previous>high && price<=high;
+          if (crossed) fired.push({rule,price});
+        });
+        if (Object.keys(updates).length) {
+          setIndicatorAlerts(current=>current.map(rule=>updates[rule.id]!=null?{...rule,reference:updates[rule.id]}:rule));
+        }
+        fired.forEach(({rule,price})=>{
           setTriggered(v=>({...v,["indicator:"+rule.id]:true}));
           const event={id:rule.id+"_"+Date.now(),ruleId:rule.id,code:rule.code,name:rule.name,indicator:rule.indicator,direction:rule.direction,price,time:new Date().toLocaleString()};
           setIndicatorHistory(v=>[event,...v].slice(0,100));
-          Alert.alert("定北石指标预警",rule.name+"（"+rule.code+"）报价已"+rule.direction+" "+rule.indicator+"参考区间。请核对行情日期与报价时间。");
-        }
-      });
-      Object.keys(quotes).forEach(code=>{ const price=Number(quotes[code]?.last); if(price>0) lastQuotePrices.current[code]=price; });
-    },ms);
-    return ()=>clearInterval(id);
+          Alert.alert("定北石指标预警",rule.name+"（"+rule.code+"）报价已"+rule.direction+"最新"+rule.indicator+"参考区间。请核对行情日期与报价时间。");
+        });
+        Object.keys(quotes).forEach(code=>{ const price=Number(quotes[code]?.last); if(price>0) lastQuotePrices.current[code]=price; });
+      } finally {
+        indicatorCheckBusy.current = false;
+      }
+    };
+    const id=setInterval(checkAlerts,ms);
+    return ()=>{ alive=false; clearInterval(id); };
   },[monitor,alerts,quotes,triggered,indicatorAlerts]);
 
   const addStock = () => {
@@ -245,7 +276,7 @@ function App() {
       setIndicatorAlerts(v=>editingRuleId ? v.map(x=>x.id===editingRuleId?{...rule,id:editingRuleId}:x) : [...v,rule]);
       setEditingRuleId(null);
       setTriggered(v=>({...v,["indicator:"+savedId]:false}));
-      Alert.alert("已保存","指标参考价 ¥"+fmt(reference)+" 已保存到本机。提醒将使用报价缓存进行区间触及检查。");
+      Alert.alert("已保存","指标参考价 ¥"+fmt(reference)+" 已保存到本机。之后每次监控检查都会重新计算指标参考值；价格判断仍使用最近一次成功获取的报价缓存。");
     } catch(e) { Alert.alert("设置失败","暂时无法读取日K指标数据："+e.message); }
     finally { setBusy(false); }
   };
@@ -348,7 +379,7 @@ function App() {
       <View style={s.addRow}><TextInput value={alertPrice} onChangeText={setAlertPrice} placeholder="目标价格（元）" placeholderTextColor={C.muted} keyboardType="decimal-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={saveAlert}><Text style={s.goldButtonText}>保存预警</Text></TouchableOpacity></View>
       <View style={s.inline}><Text style={s.muted}>监控检查间隔</Text>{["30秒","1分钟","3分钟","5分钟","10分钟"].map(x=><Pill key={x} label={x} active={monitor===x} onPress={()=>setMonitor(x)}/>)}</View>
       <Section title="MA / BOLL 指标预警">
-        <Text style={s.muted}>选择自选股与指标，保存时读取一次日K并固定当时参考价。</Text>
+        <Text style={s.muted}>选择自选股与指标，保存时先计算参考价；之后每次监控检查都会重新读取最新日K并重算MA/BOLL参考值。</Text>
         <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={indicatorCode===x.code} onPress={()=>setIndicatorCode(x.code)}/>)}</View>
         <View style={s.wrap}>{["MA3","MA7","MA20","MA30","MA60","BOLL上轨","BOLL中轨","BOLL下轨"].map(x=><Pill key={x} label={x} active={indicatorName===x} onPress={()=>setIndicatorName(x)}/>)}</View>
         <View style={s.wrap}>{["向上触及","向下触及"].map(x=><Pill key={x} label={x} active={indicatorDirection===x} onPress={()=>setIndicatorDirection(x)}/>)}</View>
@@ -373,7 +404,7 @@ function App() {
         {indicatorHistory.length===0 ? <Text style={s.empty}>暂无触发记录</Text> : indicatorHistory.slice(0,20).map(event=><Text key={event.id} style={s.infoLine}>{event.time} · {event.name} {event.code} · {event.indicator} · {event.direction} · ¥{fmt(event.price)}</Text>)}
         {indicatorHistory.length>0 && <TouchableOpacity onPress={clearIndicatorHistory}><Text style={{color:C.red,fontSize:12,paddingVertical:8}}>清空触发记录</Text></TouchableOpacity>}
       </Section>
-      <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。所选监控间隔只决定检查缓存报价的频率，不会提高行情源刷新速度。指标参考价在保存时计算，之后不会自动跟随新日K变化；需要时请删除后重新设置。</Text>
+      <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。所选监控间隔只决定检查缓存报价的频率，不会提高行情源刷新速度。MA/BOLL参考值会在每次监控检查时依据最新日K重新计算；报价本身仍按行情源更新频率刷新，监控间隔不会强制提高报价刷新速度。</Text>
     </Section>
     <Text style={s.foot}>数据更新：{lastUpdate || "等待首次连接"} · 免费行情存在延迟及额度限制</Text>
   </ScrollView>;
