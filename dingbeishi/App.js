@@ -64,6 +64,8 @@ function App() {
   const [simTrades,setSimTrades] = useState([]);
   const [simCash,setSimCash] = useState(100000);
   const [busy,setBusy] = useState(false);
+  const [scanResults,setScanResults] = useState([]);
+  const [scanLoading,setScanLoading] = useState(false);
 
   const refreshQuotes = async () => {
     if (!stocks.length) return;
@@ -152,6 +154,43 @@ function App() {
   const bollMid=ma(20);
   const bollStd=closes.length>=20 ? Math.sqrt(closes.slice(-20).reduce((a,b)=>a+Math.pow(b-bollMid,2),0)/20) : null;
 
+  const executeScan = async () => {
+    if (!stocks.length) return Alert.alert("选股提示","请先添加自选股，再执行指标扫描。");
+    setScanLoading(true);
+    setScanResults([]);
+    const periods = maDays.map(x=>Math.max(2,Math.min(120,parseInt(x,10)||0)));
+    const required = condition.startsWith("2条")?2:condition.startsWith("3条")?3:condition.startsWith("4条")?4:condition.startsWith("5条")?5:0;
+    const results = [];
+    try {
+      for (const stock of stocks) {
+        try {
+          const j = await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=80");
+          const rows = Array.isArray(j.data)?j.data:[];
+          const closes = rows.slice().reverse().map(x=>Number(x.last || x.close)).filter(v=>Number.isFinite(v)&&v>0);
+          if (closes.length < 22) continue;
+          const average = (arr,n) => arr.length>=n?arr.slice(-n).reduce((a,b)=>a+b,0)/n:null;
+          const currentMAs = periods.map(n=>average(closes,n));
+          const previousMAs = periods.map(n=>average(closes.slice(0,-1),n));
+          const valid = currentMAs.map((v,i)=>({v,p:previousMAs[i]})).filter(x=>x.v!=null&&x.p!=null);
+          const risingCount = valid.filter(x=>x.v>x.p).length;
+          const mid = average(closes,20);
+          const prevMid = average(closes.slice(0,-1),20);
+          const tail = closes.slice(-20);
+          const sd = Math.sqrt(tail.reduce((sum,v)=>sum+Math.pow(v-mid,2),0)/20);
+          const width = mid>0?(4*sd/mid)*100:999;
+          let matched = false;
+          if (condition.includes("平行向上")) matched = risingCount >= (required || 2);
+          else if (condition.includes("箱体")) matched = width <= 12 && Math.abs((mid-prevMid)/prevMid) <= 0.025;
+          else if (condition.includes("BOLL向上")) matched = mid>prevMid;
+          else matched = risingCount >= 2;
+          if (matched) results.push({code:stock.code,name:stock.name,price:closes[closes.length-1],maCount:risingCount,bollWidth:width});
+        } catch(e) {}
+      }
+      setScanResults(results);
+      Alert.alert("扫描完成","已扫描自选股 "+stocks.length+" 只，符合当前条件 "+results.length+" 只。此版本扫描范围为自选股，不代表全市场。");
+    } finally { setScanLoading(false); }
+  };
+
   const buySim = () => {
     const price=Number(quotes[simStock]?.last);
     const qty=Math.floor(Number(simQty)/100)*100;
@@ -206,7 +245,7 @@ function App() {
       {["2条均线平行向上","3条均线平行向上","4条均线平行向上","5条均线平行向上","均线箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}
     </Section>
     <Section title="BOLL条件"><View style={s.wrap}>{["BOLL向上运行","BOLL箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}</View></Section>
-    <TouchableOpacity style={s.goldButtonFull} onPress={()=>Alert.alert("选股条件已记录","当前版本已完成条件界面；全市场板块数据扫描与历史指标计算将在下一阶段接入。")}><Text style={s.goldButtonText}>执行选股</Text></TouchableOpacity>
+    <TouchableOpacity style={s.goldButtonFull} onPress={executeScan} disabled={scanLoading}><Text style={s.goldButtonText}>{scanLoading?"正在扫描自选股…":"执行指标选股"}</Text></TouchableOpacity><Section title="扫描结果" right={<Text style={s.muted}>{scanResults.length}只符合</Text>}>{scanResults.length?scanResults.map(x=><Text key={x.code} style={s.infoLine}>{x.name}（{x.code}）　收盘 ¥{fmt(x.price)}　上行均线 {x.maCount}条　BOLL宽度 {fmt(x.bollWidth)}%</Text>):<Text style={s.empty}>设置条件后点击执行指标选股；扫描结果仅来自当前自选股。</Text>}</Section>
   </ScrollView>;
 
   const renderMarket = () => <ScrollView contentContainerStyle={s.content}>
