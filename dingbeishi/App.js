@@ -75,7 +75,7 @@ function App() {
       const map = {};
       rows.forEach(r => {
         const code = String(r.code || r.symbol || "").toLowerCase();
-        const match = stocks.find(x => x.code === code) || (rows.length===1 ? stocks[0] : null);
+        const match = stocks.find(x => x.code === code) || (rows.length===1 ? stocks[0] : (rows.length===Math.min(stocks.length,5) ? stocks[index] : null));
         if (match) {
           const old = quotes[match.code];
           const last = Number(r.last);
@@ -143,7 +143,7 @@ function App() {
   const saveAlert = () => {
     const p=Number(alertPrice);
     if (!alertCode || !(p>0)) return Alert.alert("设置提示","请选择股票并输入大于0的价格。");
-    setAlerts(v=>({...v,[alertCode]:p})); setAlertPrice(""); Alert.alert("已保存","价格预警条件已保存在本次运行状态中。");
+    setAlerts(v=>({...v,[alertCode]:p})); setTriggered(v=>({...v,[alertCode]:false})); setAlertPrice(""); Alert.alert("已保存","价格预警条件已保存在本次运行状态中。");
   };
   const watchRows = stocks.map(x=>({...x,...quotes[x.code]}));
   const sorted = [...watchRows].sort((a,b)=>(Number(b.change)||0)-(Number(a.change)||0));
