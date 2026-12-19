@@ -241,9 +241,10 @@ function App() {
       const reference=values[indicatorName];
       if (!(Number(reference)>0)) return Alert.alert("指标数据不足","该股票暂时没有足够日K数据计算 "+indicatorName+"。");
       const rule={id:stock.code+"_"+indicatorName+"_"+Date.now(),code:stock.code,name:stock.name,indicator:indicatorName,reference:Number(reference),below,above,direction:indicatorDirection,enabled:true};
+      const savedId=editingRuleId || rule.id;
       setIndicatorAlerts(v=>editingRuleId ? v.map(x=>x.id===editingRuleId?{...rule,id:editingRuleId}:x) : [...v,rule]);
       setEditingRuleId(null);
-      setTriggered(v=>({...v,["indicator:"+rule.id]:false}));
+      setTriggered(v=>({...v,["indicator:"+savedId]:false}));
       Alert.alert("已保存","指标参考价 ¥"+fmt(reference)+" 已保存到本机。提醒将使用报价缓存进行区间触及检查。");
     } catch(e) { Alert.alert("设置失败","暂时无法读取日K指标数据："+e.message); }
     finally { setBusy(false); }
