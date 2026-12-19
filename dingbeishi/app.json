@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "定北石",
+    "slug": "dingbeishi",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.jeffrey760719.dingbeishi",
+      "versionCode": 1
+    },
+    "splash": {
+      "backgroundColor": "#080B10"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ]
+  }
+}
