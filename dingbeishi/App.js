@@ -97,7 +97,7 @@ function App() {
   const lastQuotePrices = useRef({});
 
   const refreshQuotes = async () => {
-    if (!stocks.length) return;
+    if (!stocks.length) { setQuotes({}); return {}; }
     setLoading(true);
     try {
       const codes = stocks.slice(0,5).map(x=>x.code).join(",");
@@ -108,19 +108,29 @@ function App() {
         const code = String(r.code || r.symbol || "").toLowerCase();
         const match = stocks.find(x => x.code === code) || (rows.length===1 ? stocks[0] : (rows.length===Math.min(stocks.length,5) ? stocks[index] : null));
         if (match) {
-          const old = quotes[match.code];
           const last = Number(r.last);
+          if (!Number.isFinite(last) || last<=0) return;
           const prev = Number(r.prev_close || r.pre_close || r.close);
-          map[match.code] = {...r, code:match.code, name:match.name, last, change:Number.isFinite(prev)&&prev>0?(last/prev-1)*100:old?.change};
+          map[match.code] = {...r, code:match.code, name:match.name, last, change:Number.isFinite(prev)&&prev>0?(last/prev-1)*100:null};
         }
       });
-      setQuotes(v=>({...v,...map}));
+      if (!Object.keys(map).length) {
+        setQuotes({});
+        setApiMessage("本次行情更新未取得有效报价，当前不显示旧价格。");
+        return {};
+      }
+      setQuotes(map);
       setLastUpdate(new Date().toLocaleString());
-      setApiMessage("已连接免费行情源；报价以数据日期为准");
+      setApiMessage("本次行情已更新；仅显示本次成功取得的报价");
+      return map;
     } catch(e) {
-      setApiMessage("行情连接提示："+e.message);
+      setQuotes({});
+      setApiMessage("行情更新失败，旧报价已清除："+e.message);
+      return {};
     } finally { setLoading(false); }
   };
+  const refreshQuotesRef = useRef(null);
+  refreshQuotesRef.current = refreshQuotes;
 
 
   useEffect(() => {
@@ -158,10 +168,7 @@ function App() {
   }, [storageReady,stocks,alerts,monitor,indicatorAlerts,indicatorHistory]);
 
   useEffect(()=>{ if (storageReady) refreshQuotes(); },[storageReady]);
-  useEffect(()=>{
-    const id = setInterval(()=>{ if (tab !== "个股详情") refreshQuotes(); },300000);
-    return ()=>clearInterval(id);
-  },[stocks,tab]);
+
 
   const openStock = async (stock) => {
     setSelected(stock); setTab("个股详情"); setPeriod("day"); setKlines([]); setBusy(true);
@@ -192,8 +199,10 @@ function App() {
       if (indicatorCheckBusy.current) return;
       indicatorCheckBusy.current = true;
       try {
+        const freshQuotes = await refreshQuotesRef.current?.() || {};
+        if (!alive) return;
         Object.entries(alerts).forEach(([code,target])=>{
-          const price=Number(quotes[code]?.last);
+          const price=Number(freshQuotes[code]?.last);
           if(price>0 && price>=Number(target) && !triggered[code]){
             setTriggered(v=>({...v,[code]:true}));
             Alert.alert("定北石价格提醒",code+" 已达到或超过设置价格 ¥"+fmt(target)+"。请核对行情时间。");
@@ -219,7 +228,7 @@ function App() {
           const reference = latestValues[rule.code]?.[rule.indicator];
           if (!(Number(reference)>0)) return;
           updates[rule.id] = Number(reference);
-          const price = Number(quotes[rule.code]?.last);
+          const price = Number(freshQuotes[rule.code]?.last);
           const previous = Number(lastQuotePrices.current[rule.code]);
           if (!(price>0) || !(previous>0)) return;
           const low = reference*(1-Number(rule.below||0)/100);
@@ -236,14 +245,14 @@ function App() {
           setIndicatorHistory(v=>[event,...v].slice(0,100));
           Alert.alert("定北石指标预警",rule.name+"（"+rule.code+"）报价已"+rule.direction+"最新"+rule.indicator+"参考区间。请核对行情日期与报价时间。");
         });
-        Object.keys(quotes).forEach(code=>{ const price=Number(quotes[code]?.last); if(price>0) lastQuotePrices.current[code]=price; });
+        Object.keys(freshQuotes).forEach(code=>{ const price=Number(freshQuotes[code]?.last); if(price>0) lastQuotePrices.current[code]=price; });
       } finally {
         indicatorCheckBusy.current = false;
       }
     };
     const id=setInterval(checkAlerts,ms);
     return ()=>{ alive=false; clearInterval(id); };
-  },[monitor,alerts,quotes,triggered,indicatorAlerts]);
+  },[monitor,alerts,triggered,indicatorAlerts]);
 
   const addStock = () => {
     const code=marketCode(newCode);
