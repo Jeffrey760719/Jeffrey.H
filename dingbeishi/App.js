@@ -86,6 +86,8 @@ function App() {
   const [scanBoards,setScanBoards] = useState(["沪深主板","创业板","科创板","北交所"]);
   const [scanLoading,setScanLoading] = useState(false);
   const [indicatorAlerts,setIndicatorAlerts] = useState([]);
+  const [indicatorHistory,setIndicatorHistory] = useState([]);
+  const [editingRuleId,setEditingRuleId] = useState(null);
   const [indicatorCode,setIndicatorCode] = useState(initialStocks[0].code);
   const [indicatorName,setIndicatorName] = useState("MA20");
   const [indicatorDirection,setIndicatorDirection] = useState("向上触及");
@@ -125,17 +127,19 @@ function App() {
     let alive = true;
     (async () => {
       try {
-        const [savedStocks,savedAlerts,savedMonitor,savedIndicatorAlerts] = await Promise.all([
+        const [savedStocks,savedAlerts,savedMonitor,savedIndicatorAlerts,savedIndicatorHistory] = await Promise.all([
           AsyncStorage.getItem("dingbeishi_stocks"),
           AsyncStorage.getItem("dingbeishi_price_alerts"),
           AsyncStorage.getItem("dingbeishi_monitor"),
-          AsyncStorage.getItem("dingbeishi_indicator_alerts")
+          AsyncStorage.getItem("dingbeishi_indicator_alerts"),
+          AsyncStorage.getItem("dingbeishi_indicator_history")
         ]);
         if (!alive) return;
         if (savedStocks) { const parsed=JSON.parse(savedStocks); if (Array.isArray(parsed)) setStocks(parsed); }
         if (savedAlerts) { const parsed=JSON.parse(savedAlerts); if (parsed && typeof parsed==="object") setAlerts(parsed); }
         if (savedMonitor) setMonitor(savedMonitor);
         if (savedIndicatorAlerts) { const parsed=JSON.parse(savedIndicatorAlerts); if (Array.isArray(parsed)) setIndicatorAlerts(parsed); }
+        if (savedIndicatorHistory) { const parsed=JSON.parse(savedIndicatorHistory); if (Array.isArray(parsed)) setIndicatorHistory(parsed); }
       } catch(e) { setApiMessage("本机设置读取失败，当前使用默认设置。"); }
       finally { if (alive) setStorageReady(true); }
     })();
@@ -148,9 +152,10 @@ function App() {
       ["dingbeishi_stocks",JSON.stringify(stocks)],
       ["dingbeishi_price_alerts",JSON.stringify(alerts)],
       ["dingbeishi_monitor",monitor],
-      ["dingbeishi_indicator_alerts",JSON.stringify(indicatorAlerts)]
+      ["dingbeishi_indicator_alerts",JSON.stringify(indicatorAlerts)],
+      ["dingbeishi_indicator_history",JSON.stringify(indicatorHistory)]
     ]).catch(()=>setApiMessage("本机设置保存失败，请稍后重试。"));
-  }, [storageReady,stocks,alerts,monitor,indicatorAlerts]);
+  }, [storageReady,stocks,alerts,monitor,indicatorAlerts,indicatorHistory]);
 
   useEffect(()=>{ if (storageReady) refreshQuotes(); },[storageReady]);
   useEffect(()=>{
@@ -199,6 +204,8 @@ function App() {
         const crossed=rule.direction==="向上触及" ? previous<low && price>=low : previous>high && price<=high;
         if (crossed) {
           setTriggered(v=>({...v,["indicator:"+rule.id]:true}));
+          const event={id:rule.id+"_"+Date.now(),ruleId:rule.id,code:rule.code,name:rule.name,indicator:rule.indicator,direction:rule.direction,price,time:new Date().toLocaleString()};
+          setIndicatorHistory(v=>[event,...v].slice(0,100));
           Alert.alert("定北石指标预警",rule.name+"（"+rule.code+"）报价已"+rule.direction+" "+rule.indicator+"参考区间。请核对行情日期与报价时间。");
         }
       });
@@ -234,11 +241,32 @@ function App() {
       const reference=values[indicatorName];
       if (!(Number(reference)>0)) return Alert.alert("指标数据不足","该股票暂时没有足够日K数据计算 "+indicatorName+"。");
       const rule={id:stock.code+"_"+indicatorName+"_"+Date.now(),code:stock.code,name:stock.name,indicator:indicatorName,reference:Number(reference),below,above,direction:indicatorDirection,enabled:true};
-      setIndicatorAlerts(v=>[...v,rule]);
+      setIndicatorAlerts(v=>editingRuleId ? v.map(x=>x.id===editingRuleId?{...rule,id:editingRuleId}:x) : [...v,rule]);
+      setEditingRuleId(null);
       setTriggered(v=>({...v,["indicator:"+rule.id]:false}));
       Alert.alert("已保存","指标参考价 ¥"+fmt(reference)+" 已保存到本机。提醒将使用报价缓存进行区间触及检查。");
     } catch(e) { Alert.alert("设置失败","暂时无法读取日K指标数据："+e.message); }
     finally { setBusy(false); }
+  };
+
+
+  const editIndicatorAlert = (rule) => {
+    setEditingRuleId(rule.id);
+    setIndicatorCode(rule.code);
+    setIndicatorName(rule.indicator);
+    setIndicatorDirection(rule.direction);
+    setIndicatorBelow(String(rule.below));
+    setIndicatorAbove(String(rule.above));
+    Alert.alert("修改预警","已载入该条件。调整参数后点击“保存修改”即可更新参考价。");
+  };
+  const toggleIndicatorAlert = (id) => {
+    setIndicatorAlerts(v=>v.map(rule=>rule.id===id?{...rule,enabled:!rule.enabled}:rule));
+  };
+  const clearIndicatorHistory = () => {
+    Alert.alert("清空记录","确定清空全部指标预警触发记录吗？",[
+      {text:"取消",style:"cancel"},
+      {text:"清空",style:"destructive",onPress:()=>setIndicatorHistory([])}
+    ]);
   };
 
   const watchRows = stocks.map(x=>({...x,...quotes[x.code]}));
@@ -326,12 +354,23 @@ function App() {
         <View style={s.addRow}>
           <View style={{flex:1}}><Text style={s.muted}>下偏差 %</Text><TextInput value={indicatorBelow} onChangeText={setIndicatorBelow} keyboardType="decimal-pad" style={s.input}/></View>
           <View style={{flex:1,marginLeft:8}}><Text style={s.muted}>上偏差 %</Text><TextInput value={indicatorAbove} onChangeText={setIndicatorAbove} keyboardType="decimal-pad" style={s.input}/></View>
-          <TouchableOpacity style={s.goldButton} onPress={saveIndicatorAlert} disabled={busy}><Text style={s.goldButtonText}>保存</Text></TouchableOpacity>
+          <TouchableOpacity style={s.goldButton} onPress={saveIndicatorAlert} disabled={busy}><Text style={s.goldButtonText}>{editingRuleId?"保存修改":"保存"}</Text></TouchableOpacity>
         </View>
         {indicatorAlerts.length===0 ? <Text style={s.empty}>暂无MA / BOLL指标预警</Text> : indicatorAlerts.map(rule=><View key={rule.id} style={s.ruleRow}>
-          <View style={{flex:1}}><Text style={s.infoLine}>{rule.name} {rule.code} · {rule.indicator}</Text><Text style={s.muted}>参考 ¥{fmt(rule.reference)} · -{fmt(rule.below)}% / +{fmt(rule.above)}% · {rule.direction}</Text><Text style={s.muted}>{triggered["indicator:"+rule.id]?"已触发":"监控中"}</Text></View>
-          <TouchableOpacity onPress={()=>setIndicatorAlerts(v=>v.filter(x=>x.id!==rule.id))}><Text style={{color:C.red,fontSize:12}}>删除</Text></TouchableOpacity>
+          <View style={{flex:1}}>
+            <Text style={s.infoLine}>{rule.name} {rule.code} · {rule.indicator}</Text>
+            <Text style={s.muted}>参考 ¥{fmt(rule.reference)} · -{fmt(rule.below)}% / +{fmt(rule.above)}% · {rule.direction}</Text>
+            <Text style={s.muted}>{!rule.enabled?"已暂停":triggered["indicator:"+rule.id]?"已触发":"监控中"}</Text>
+            <View style={s.inline}>
+              <Pill label="修改" active={editingRuleId===rule.id} onPress={()=>editIndicatorAlert(rule)}/>
+              <Pill label={rule.enabled?"暂停":"启用"} active={rule.enabled} onPress={()=>toggleIndicatorAlert(rule.id)}/>
+              <Pill label="删除" onPress={()=>setIndicatorAlerts(v=>v.filter(x=>x.id!==rule.id))}/>
+            </View>
+          </View>
         </View>)}
+        <Text style={s.sectionTitle}>触发历史（最近100条）</Text>
+        {indicatorHistory.length===0 ? <Text style={s.empty}>暂无触发记录</Text> : indicatorHistory.slice(0,20).map(event=><Text key={event.id} style={s.infoLine}>{event.time} · {event.name} {event.code} · {event.indicator} · {event.direction} · ¥{fmt(event.price)}</Text>)}
+        {indicatorHistory.length>0 && <TouchableOpacity onPress={clearIndicatorHistory}><Text style={{color:C.red,fontSize:12,paddingVertical:8}}>清空触发记录</Text></TouchableOpacity>}
       </Section>
       <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。所选监控间隔只决定检查缓存报价的频率，不会提高行情源刷新速度。指标参考价在保存时计算，之后不会自动跟随新日K变化；需要时请删除后重新设置。</Text>
     </Section>
