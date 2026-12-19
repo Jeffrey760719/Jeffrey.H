@@ -1,0 +1,225 @@
+import React, {useEffect, useMemo, useState} from "react";
+import {Alert, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View, ActivityIndicator} from "react-native";
+
+const API = "https://api.ashareapi.com/v1";
+const C = {bg:"#080B10", panel:"#111720", panel2:"#18212C", line:"#26313D", text:"#E7EDF5", muted:"#8290A0", gold:"#D8B15C", red:"#F05252", green:"#24B47E", blue:"#5A9BFF"};
+const initialStocks = [
+  {code:"sh600519", name:"贵州茅台"},
+  {code:"sz000001", name:"平安银行"},
+  {code:"sh600000", name:"浦发银行"}
+];
+const fmt = (v, n=2) => Number.isFinite(Number(v)) ? Number(v).toFixed(n) : "--";
+const marketCode = (v) => {
+  const s = String(v || "").trim().toLowerCase().replace(/\\D/g,"");
+  if (!/^\\d{6}$/.test(s)) return "";
+  if (s.startsWith("6")) return "sh"+s;
+  if (s.startsWith("0") || s.startsWith("3")) return "sz"+s;
+  if (s.startsWith("4") || s.startsWith("8")) return "bj"+s;
+  return "";
+};
+async function getJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("行情服务暂不可用（"+res.status+"）");
+  const json = await res.json();
+  if (json && json.ok === false) throw new Error(json.message || "数据源暂时没有返回数据");
+  return json;
+}
+function Pill({label, active, onPress}) {
+  return <TouchableOpacity onPress={onPress} style={[s.pill, active && s.pillActive]}><Text style={[s.pillText, active && {color:C.gold}]}>{label}</Text></TouchableOpacity>;
+}
+function Section({title, right, children}) {
+  return <View style={s.section}><View style={s.sectionHead}><Text style={s.sectionTitle}>{title}</Text>{right}</View>{children}</View>;
+}
+function StockRow({item, onPress, onAlert}) {
+  const up = Number(item.change) >= 0;
+  return <TouchableOpacity style={s.stockRow} onPress={onPress}>
+    <View style={{flex:1}}><Text style={s.stockName}>{item.name || item.code}</Text><Text style={s.stockCode}>{item.code}</Text></View>
+    <View style={{alignItems:"flex-end", minWidth:86}}><Text style={[s.price,{color:up?C.red:C.green}]}>{fmt(item.last)}</Text><Text style={[s.change,{color:up?C.red:C.green}]}>{item.change == null ? "--" : (up?"+":"")+fmt(item.change,2)+"%"}</Text></View>
+    <TouchableOpacity style={s.alertButton} onPress={onAlert}><Text style={{color:C.gold,fontSize:12}}>预警</Text></TouchableOpacity>
+  </TouchableOpacity>;
+}
+function App() {
+  const [tab,setTab] = useState("自选股");
+  const [stocks,setStocks] = useState(initialStocks);
+  const [quotes,setQuotes] = useState({});
+  const [loading,setLoading] = useState(false);
+  const [apiMessage,setApiMessage] = useState("行情尚未更新");
+  const [lastUpdate,setLastUpdate] = useState("");
+  const [selected,setSelected] = useState(null);
+  const [klines,setKlines] = useState([]);
+  const [period,setPeriod] = useState("day");
+  const [indicator,setIndicator] = useState("均线/BOLL");
+  const [monitor,setMonitor] = useState("5分钟");
+  const [newCode,setNewCode] = useState("");
+  const [alertCode,setAlertCode] = useState("");
+  const [alertPrice,setAlertPrice] = useState("");
+  const [alerts,setAlerts] = useState({});
+  const [boards,setBoards] = useState(["沪深主板"]);
+  const [condition,setCondition] = useState("均线平行向上");
+  const [maDays,setMaDays] = useState(["3","7","20","30","60"]);
+  const [capital,setCapital] = useState("100000");
+  const [simStock,setSimStock] = useState("sh600519");
+  const [simQty,setSimQty] = useState("100");
+  const [simTrades,setSimTrades] = useState([]);
+  const [simCash,setSimCash] = useState(100000);
+  const [busy,setBusy] = useState(false);
+
+  const refreshQuotes = async () => {
+    if (!stocks.length) return;
+    setLoading(true);
+    try {
+      const codes = stocks.slice(0,5).map(x=>x.code).join(",");
+      const j = await getJson(API+"/quote?code="+encodeURIComponent(codes));
+      const rows = Array.isArray(j.data) ? j.data : [];
+      const map = {};
+      rows.forEach(r => {
+        const code = String(r.code || r.symbol || "").toLowerCase();
+        const match = stocks.find(x => x.code === code) || (rows.length===1 ? stocks[0] : null);
+        if (match) {
+          const old = quotes[match.code];
+          const last = Number(r.last);
+          const prev = Number(r.prev_close || r.pre_close || r.close);
+          map[match.code] = {...r, code:match.code, name:match.name, last, change:Number.isFinite(prev)&&prev>0?(last/prev-1)*100:old?.change};
+        }
+      });
+      setQuotes(v=>({...v,...map}));
+      setLastUpdate(new Date().toLocaleString());
+      setApiMessage("已连接免费行情源；报价以数据日期为准");
+    } catch(e) {
+      setApiMessage("行情连接提示："+e.message);
+    } finally { setLoading(false); }
+  };
+
+  useEffect(()=>{ refreshQuotes(); },[]);
+  useEffect(()=>{
+    const id = setInterval(()=>{ if (tab !== "个股详情") refreshQuotes(); },300000);
+    return ()=>clearInterval(id);
+  },[stocks,tab]);
+
+  const openStock = async (stock) => {
+    setSelected(stock); setTab("个股详情"); setPeriod("day"); setKlines([]); setBusy(true);
+    try {
+      const j = await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=30");
+      setKlines(Array.isArray(j.data)?j.data:[]);
+    } catch(e) { setApiMessage("K线获取提示："+e.message); }
+    finally { setBusy(false); }
+  };
+  const loadPeriod = async (p) => {
+    setPeriod(p); if (!selected) return;
+    if (p==="m30" || p==="m60" || p==="m120") {
+      setApiMessage("免费行情档不提供分钟K线，当前保留周期切换入口。");
+      return;
+    }
+    setBusy(true);
+    try {
+      const j=await getJson(API+"/kline?code="+encodeURIComponent(selected.code)+"&period="+p+"&count=30");
+      setKlines(Array.isArray(j.data)?j.data:[]);
+    } catch(e) { setApiMessage("K线获取提示："+e.message); }
+    finally { setBusy(false); }
+  };
+  const addStock = () => {
+    const code=marketCode(newCode);
+    if (!code) { Alert.alert("代码格式","请输入6位沪深北A股代码。"); return; }
+    if (stocks.some(x=>x.code===code)) { Alert.alert("提示","这只股票已经在自选股中。"); return; }
+    const item={code,name:code};
+    setStocks(v=>[...v,item]); setNewCode(""); setTab("自选股");
+  };
+  const createAlert = (stock) => {
+    setAlertCode(stock.code); setAlertPrice("");
+    Alert.prompt ? Alert.prompt("设置价格预警","输入目标价格（元）",v=>{const p=Number(v);if(p>0)setAlerts(a=>({...a,[stock.code]:p}));}, "plain-text") : Alert.alert("设置预警","当前安卓版本将通过下方预警设置栏输入价格。");
+  };
+  const saveAlert = () => {
+    const p=Number(alertPrice);
+    if (!alertCode || !(p>0)) return Alert.alert("设置提示","请选择股票并输入大于0的价格。");
+    setAlerts(v=>({...v,[alertCode]:p})); setAlertPrice(""); Alert.alert("已保存","价格预警条件已保存在本次运行状态中。");
+  };
+  const watchRows = stocks.map(x=>({...x,...quotes[x.code]}));
+  const sorted = [...watchRows].sort((a,b)=>(Number(b.change)||0)-(Number(a.change)||0));
+  const closes = klines.slice().reverse().map(x=>Number(x.last)).filter(Number.isFinite);
+  const ma = (n) => closes.length>=n ? closes.slice(-n).reduce((a,b)=>a+b,0)/n : null;
+  const bollMid=ma(20);
+  const bollStd=closes.length>=20 ? Math.sqrt(closes.slice(-20).reduce((a,b)=>a+Math.pow(b-bollMid,2),0)/20) : null;
+
+  const buySim = () => {
+    const price=Number(quotes[simStock]?.last);
+    const qty=Math.floor(Number(simQty)/100)*100;
+    if (!(price>0) || !(qty>=100)) return Alert.alert("模拟交易提示","需要先取得该股有效报价，并输入不少于100股的数量。");
+    const cost=price*qty;
+    if (cost>simCash) return Alert.alert("资金不足","模拟现金不足，不能完成这笔模拟买入。");
+    setSimCash(v=>v-cost); setSimTrades(v=>[{side:"买入",code:simStock,price,qty,time:new Date().toLocaleString()},...v]);
+  };
+
+  const renderHome = () => <ScrollView contentContainerStyle={s.content}>
+    <View style={s.topLine}><View><Text style={s.brand}>定北石</Text><Text style={s.subBrand}>A股观察与模拟研究</Text></View><Pill label="刷新行情" active onPress={refreshQuotes}/></View>
+    <View style={s.marketStrip}><Text style={s.marketLabel}>行情源</Text><Text style={s.marketText}>{apiMessage}</Text></View>
+    <Section title="自选股" right={<Text style={s.muted}>{stocks.length}只</Text>}>
+      {loading && <ActivityIndicator color={C.gold}/>}
+      {watchRows.map(item=><StockRow key={item.code} item={item} onPress={()=>openStock(item)} onAlert={()=>createAlert(item)}/>)}
+      <View style={s.addRow}><TextInput value={newCode} onChangeText={setNewCode} placeholder="输入6位股票代码" placeholderTextColor={C.muted} keyboardType="number-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={addStock}><Text style={s.goldButtonText}>添加</Text></TouchableOpacity></View>
+    </Section>
+    <Section title="价格预警">
+      <Text style={s.muted}>已设置的目标价（当前版本为基础价格提醒；MA/BOLL联动将在下一阶段接入）</Text>
+      {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><Text key={code} style={s.infoLine}>{code}　目标价 ¥{fmt(p)}</Text>)}
+      <View style={s.inline}><Text style={s.muted}>监控检查间隔</Text>{["30秒","1分钟","3分钟","5分钟","10分钟"].map(x=><Pill key={x} label={x} active={monitor===x} onPress={()=>setMonitor(x)}/>)}</View>
+      <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。选择更短检查间隔不会让上游行情变得更实时。</Text>
+    </Section>
+    <Text style={s.foot}>数据更新：{lastUpdate || "等待首次连接"} · 免费行情存在延迟及额度限制</Text>
+  </ScrollView>;
+
+  const renderDetail = () => <ScrollView contentContainerStyle={s.content}>
+    <TouchableOpacity onPress={()=>setTab("自选股")}><Text style={s.back}>‹ 返回自选股</Text></TouchableOpacity>
+    <Text style={s.brand}>{selected?.name || selected?.code}</Text><Text style={s.stockCode}>{selected?.code}</Text>
+    <Text style={[s.bigPrice,{color:Number(quotes[selected?.code]?.change)>=0?C.red:C.green}]}>{fmt(quotes[selected?.code]?.last)}</Text>
+    <Text style={s.muted}>报价日期：{quotes[selected?.code]?.date || "尚无数据日期"}</Text>
+    <Section title="走势周期">
+      <View style={s.wrap}>{[["分时","m1"],["30分钟","m30"],["60分钟","m60"],["120分钟","m120"],["周K","week"],["月K","month"]].map(([n,p])=><Pill key={p} label={n} active={period===p || (p==="m1"&&period==="day")} onPress={()=>loadPeriod(p)}/>)}</View>
+    </Section>
+    <Section title="K线图">
+      <View style={s.chartBox}>
+        {busy ? <ActivityIndicator color={C.gold}/> : closes.length ? closes.slice(-20).map((v,i)=><View key={i} style={s.barCol}><View style={[s.candle,{height:Math.max(8,Math.min(118,(v/Math.max(...closes))*118)),backgroundColor:i>0&&v>=closes[Math.max(0,i-1)]?C.red:C.green}]}/></View>) : <Text style={s.empty}>暂无K线数据</Text>}
+      </View>
+      <View style={s.wrap}>{["均线","BOLL","均线/BOLL"].map(x=><Pill key={x} label={x} active={indicator===x} onPress={()=>setIndicator(x)}/>)}</View>
+      <Text style={s.note}>显示口径：日/周/月K免费接口为前复权；分钟K线需要付费档位。图表为当前阶段的简化走势展示。</Text>
+      <Text style={s.infoLine}>MA3 {fmt(ma(3))}　MA7 {fmt(ma(7))}　MA20 {fmt(ma(20))}</Text>
+      <Text style={s.infoLine}>MA30 {fmt(ma(30))}　MA60 {fmt(ma(60))}</Text>
+      <Text style={s.infoLine}>BOLL中轨 {fmt(bollMid)}　上轨 {fmt(bollMid!=null&&bollStd!=null?bollMid+2*bollStd:null)}　下轨 {fmt(bollMid!=null&&bollStd!=null?bollMid-2*bollStd:null)}</Text>
+    </Section>
+    <TouchableOpacity style={s.goldButtonFull} onPress={()=>{if(!stocks.some(x=>x.code===selected?.code))setStocks(v=>[...v,selected]);setTab("自选股");}}><Text style={s.goldButtonText}>＋ 加入自选股</Text></TouchableOpacity>
+  </ScrollView>;
+
+  const renderPicker = () => <ScrollView contentContainerStyle={s.content}>
+    <Text style={s.pageTitle}>选股器</Text>
+    <Section title="选股范围（可多选）"><View style={s.wrap}>{["沪深主板","创业板","科创板","北交所"].map(x=><Pill key={x} label={x} active={boards.includes(x)} onPress={()=>setBoards(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x])}/>)}</View></Section>
+    <Section title="均线条件"><View style={s.wrap}>{["3","7","20","30","60"].map((x,i)=><View key={x} style={s.dayChip}><Text style={s.muted}>MA</Text><TextInput value={maDays[i]} onChangeText={v=>setMaDays(old=>old.map((d,k)=>k===i?v:d))} keyboardType="number-pad" style={s.dayInput}/></View>)}</View>
+      {["2条均线平行向上","3条均线平行向上","4条均线平行向上","5条均线平行向上","均线箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}
+    </Section>
+    <Section title="BOLL条件"><View style={s.wrap}>{["BOLL向上运行","BOLL箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}</View></Section>
+    <TouchableOpacity style={s.goldButtonFull} onPress={()=>Alert.alert("选股条件已记录","当前版本已完成条件界面；全市场板块数据扫描与历史指标计算将在下一阶段接入。")}><Text style={s.goldButtonText}>执行选股</Text></TouchableOpacity>
+  </ScrollView>;
+
+  const renderMarket = () => <ScrollView contentContainerStyle={s.content}>
+    <Text style={s.pageTitle}>A股行情</Text>
+    <View style={s.wrap}>{["沪深A股","沪市","深市","创业板","科创板","北交所"].map(x=><Pill key={x} label={x} active={boards.includes(x)} onPress={()=>setBoards(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x])}/>)}</View>
+    <Section title="自选股涨跌排行" right={<Pill label="刷新" onPress={refreshQuotes}/>}>
+      {sorted.map((item,i)=><StockRow key={item.code} item={item} onPress={()=>openStock(item)} onAlert={()=>createAlert(item)}/>)}
+    </Section>
+    <Text style={s.note}>当前榜单基于已加入自选股的行情；全市场板块成分与涨跌排行榜需下一阶段接入。</Text>
+  </ScrollView>;
+
+  const renderSim = () => <ScrollView contentContainerStyle={s.content}>
+    <Text style={s.pageTitle}>模拟炒股</Text>
+    <Section title="模拟账户"><Text style={s.muted}>模拟现金（元）</Text><TextInput value={capital} onChangeText={setCapital} keyboardType="decimal-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={()=>{const n=Number(capital);if(n>0){setSimCash(n);setSimTrades([]);}}}><Text style={s.goldButtonText}>重置模拟本金</Text></TouchableOpacity><Text style={s.bigPrice}>¥{fmt(simCash)}</Text><Text style={s.note}>只进行虚拟交易，不连接真实证券账户。</Text></Section>
+    <Section title="模拟买入"><Text style={s.muted}>目标股票代码</Text><TextInput value={simStock} onChangeText={setSimStock} style={s.input}/><Text style={s.muted}>买入股数（按100股整数倍）</Text><TextInput value={simQty} onChangeText={setSimQty} keyboardType="number-pad" style={s.input}/><TouchableOpacity style={s.goldButtonFull} onPress={buySim}><Text style={s.goldButtonText}>模拟买入</Text></TouchableOpacity></Section>
+    <Section title="模拟成交记录">{simTrades.length?simTrades.map((t,i)=><Text key={i} style={s.infoLine}>{t.side} {t.code}　{t.qty}股　¥{fmt(t.price)}　{t.time}</Text>):<Text style={s.empty}>暂无模拟成交</Text>}</Section>
+  </ScrollView>;
+
+  const tabs=["自选股","选股器","A股","模拟炒股"];
+  return <SafeAreaView style={s.root}><StatusBar barStyle="light-content" backgroundColor={C.bg}/>
+    <View style={s.main}>{tab==="自选股"?renderHome():tab==="选股器"?renderPicker():tab==="A股"?renderMarket():tab==="个股详情"?renderDetail():renderSim()}</View>
+    {tab!=="个股详情" && <View style={s.nav}>{tabs.map((x,i)=><TouchableOpacity key={x} onPress={()=>setTab(x)} style={s.navItem}><Text style={[s.navIcon,{color:tab===x?C.gold:C.muted}]}>{["☆","⌕","▥","▣"][i]}</Text><Text style={[s.navText,{color:tab===x?C.gold:C.muted}]}>{x}</Text></TouchableOpacity>)}</View>}
+  </SafeAreaView>;
+}
+const s=StyleSheet.create({
+ root:{flex:1,backgroundColor:C.bg},main:{flex:1},content:{padding:16,paddingBottom:26},topLine:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:18},brand:{fontSize:27,fontWeight:"800",color:C.gold,letterSpacing:2},subBrand:{color:C.muted,fontSize:11,marginTop:3},pageTitle:{fontSize:23,fontWeight:"800",color:C.gold,marginBottom:18},marketStrip:{backgroundColor:C.panel,borderRadius:10,padding:11,marginBottom:14,borderWidth:1,borderColor:C.line},marketLabel:{fontSize:11,color:C.gold,marginBottom:4},marketText:{fontSize:12,color:C.muted},section:{backgroundColor:C.panel,borderRadius:12,padding:13,marginBottom:13,borderWidth:1,borderColor:C.line},sectionHead:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:10},sectionTitle:{fontSize:15,fontWeight:"700",color:C.text},muted:{color:C.muted,fontSize:12},stockRow:{flexDirection:"row",alignItems:"center",paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.line},stockName:{color:C.text,fontSize:14,fontWeight:"700"},stockCode:{color:C.muted,fontSize:11,marginTop:3},price:{fontSize:17,fontWeight:"800"},change:{fontSize:12,marginTop:3},alertButton:{marginLeft:12,paddingVertical:7,paddingHorizontal:10,borderRadius:7,backgroundColor:"#332A18"},addRow:{flexDirection:"row",alignItems:"center",marginTop:12},input:{flex:1,minHeight:42,color:C.text,backgroundColor:C.panel2,borderColor:C.line,borderWidth:1,borderRadius:8,paddingHorizontal:10,marginVertical:5},goldButton:{backgroundColor:C.gold,paddingHorizontal:15,paddingVertical:11,borderRadius:8,marginLeft:8,alignItems:"center",justifyContent:"center"},goldButtonText:{color:"#11151B",fontWeight:"800",fontSize:12},goldButtonFull:{backgroundColor:C.gold,padding:14,borderRadius:9,alignItems:"center",marginTop:8,marginBottom:12},empty:{color:C.muted,fontSize:12,paddingVertical:12},inline:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:6,marginTop:12},pill:{paddingVertical:7,paddingHorizontal:10,borderRadius:7,borderWidth:1,borderColor:C.line,backgroundColor:C.panel2,marginRight:6,marginBottom:7},pillActive:{borderColor:C.gold,backgroundColor:"#2B2519"},pillText:{color:C.muted,fontSize:11},note:{fontSize:11,color:C.muted,lineHeight:18,marginTop:8},foot:{fontSize:10,color:C.muted,textAlign:"center",marginTop:2},nav:{height:62,backgroundColor:"#0D1219",borderTopWidth:1,borderTopColor:C.line,flexDirection:"row",alignItems:"center",justifyContent:"space-around",paddingBottom:3},navItem:{flex:1,alignItems:"center",justifyContent:"center"},navIcon:{fontSize:20,marginBottom:2},navText:{fontSize:10},back:{color:C.gold,fontSize:13,marginBottom:14},bigPrice:{color:C.gold,fontSize:28,fontWeight:"800",marginTop:8,marginBottom:4},wrap:{flexDirection:"row",flexWrap:"wrap",alignItems:"center"},chartBox:{height:150,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",padding:10,marginBottom:12},barCol:{flex:1,height:"100%",justifyContent:"flex-end",alignItems:"center"},candle:{width:6,borderRadius:2,minHeight:8},infoLine:{color:C.text,fontSize:11,paddingVertical:5},dayChip:{flexDirection:"row",alignItems:"center",backgroundColor:C.panel2,borderRadius:7,paddingHorizontal:7,marginRight:5,marginBottom:8},dayInput:{color:C.text,width:30,padding:4,textAlign:"center"},page:{flex:1}
+});
+export default App;
