@@ -245,7 +245,7 @@ function App() {
           setIndicatorHistory(v=>[event,...v].slice(0,100));
           Alert.alert("定北石指标预警",rule.name+"（"+rule.code+"）报价已"+rule.direction+"最新"+rule.indicator+"参考区间。请核对行情日期与报价时间。");
         });
-        Object.keys(freshQuotes).forEach(code=>{ const price=Number(freshQuotes[code]?.last); if(price>0) lastQuotePrices.current[code]=price; });
+        lastQuotePrices.current = Object.fromEntries(Object.entries(freshQuotes).filter(([,item])=>Number(item?.last)>0).map(([code,item])=>[code,Number(item.last)]));
       } finally {
         indicatorCheckBusy.current = false;
       }
