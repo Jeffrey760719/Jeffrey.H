@@ -205,6 +205,8 @@ function App() {
           const price=Number(freshQuotes[code]?.last);
           if(price>0 && price>=Number(target) && !triggered[code]){
             setTriggered(v=>({...v,[code]:true}));
+            const event={id:"price_"+code+"_"+Date.now(),type:"价格预警",code,name:stocks.find(x=>x.code===code)?.name||code,price,time:new Date().toLocaleString(),target:Number(target)};
+            setIndicatorHistory(v=>[event,...v].slice(0,100));
             Alert.alert("定北石价格提醒",code+" 已达到或超过设置价格 ¥"+fmt(target)+"。请核对行情时间。");
           }
         });
@@ -262,6 +264,17 @@ function App() {
     setStocks(v=>[...v,item]); setNewCode(""); setTab("自选股");
   };
   const createAlert = (stock) => { setAlertCode(stock.code); setAlertPrice(""); };
+  const editPriceAlert = (code, price) => { setAlertCode(code); setAlertPrice(String(price)); };
+  const deletePriceAlert = (code) => {
+    Alert.alert("删除价格预警","确定删除 "+code+" 的价格预警吗？",[
+      {text:"取消",style:"cancel"},
+      {text:"删除",style:"destructive",onPress:()=>{
+        setAlerts(v=>{const next={...v};delete next[code];return next;});
+        setTriggered(v=>{const next={...v};delete next[code];return next;});
+        if(alertCode===code){setAlertCode("");setAlertPrice("");}
+      }}
+    ]);
+  };
   const saveAlert = () => {
     const p=Number(alertPrice);
     if (!alertCode || !(p>0)) return Alert.alert("设置提示","请选择股票并输入大于0的价格。");
@@ -304,7 +317,7 @@ function App() {
     setIndicatorAlerts(v=>v.map(rule=>rule.id===id?{...rule,enabled:!rule.enabled}:rule));
   };
   const clearIndicatorHistory = () => {
-    Alert.alert("清空记录","确定清空全部指标预警触发记录吗？",[
+    Alert.alert("清空记录","确定清空全部价格与指标预警触发记录吗？",[
       {text:"取消",style:"cancel"},
       {text:"清空",style:"destructive",onPress:()=>setIndicatorHistory([])}
     ]);
@@ -383,7 +396,7 @@ function App() {
     </Section>
     <Section title="价格预警">
       <Text style={s.muted}>已设置的目标价（价格提醒与MA/BOLL指标预警分开管理）</Text>
-      {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><Text key={code} style={s.infoLine}>{code}　目标价 ¥{fmt(p)}　{triggered[code]?"已触发":"监控中"}</Text>)}
+      {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><View key={code} style={s.ruleRow}><View style={{flex:1}}><Text style={s.infoLine}>{stocks.find(x=>x.code===code)?.name||code}（{code}）　目标价 ¥{fmt(p)}</Text><Text style={s.muted}>{triggered[code]?"已触发":"监控中"}</Text></View><Pill label="修改" active={alertCode===code} onPress={()=>editPriceAlert(code,p)}/><Pill label="删除" onPress={()=>deletePriceAlert(code)}/></View>)}
       <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={alertCode===x.code} onPress={()=>setAlertCode(x.code)}/>)}</View>
       <View style={s.addRow}><TextInput value={alertPrice} onChangeText={setAlertPrice} placeholder="目标价格（元）" placeholderTextColor={C.muted} keyboardType="decimal-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={saveAlert}><Text style={s.goldButtonText}>保存预警</Text></TouchableOpacity></View>
       <View style={s.inline}><Text style={s.muted}>监控检查间隔</Text>{["30秒","1分钟","3分钟","5分钟","10分钟"].map(x=><Pill key={x} label={x} active={monitor===x} onPress={()=>setMonitor(x)}/>)}</View>
@@ -409,9 +422,9 @@ function App() {
             </View>
           </View>
         </View>)}
-        <Text style={s.sectionTitle}>触发历史（最近100条）</Text>
-        {indicatorHistory.length===0 ? <Text style={s.empty}>暂无触发记录</Text> : indicatorHistory.slice(0,20).map(event=><Text key={event.id} style={s.infoLine}>{event.time} · {event.name} {event.code} · {event.indicator} · {event.direction} · ¥{fmt(event.price)}</Text>)}
-        {indicatorHistory.length>0 && <TouchableOpacity onPress={clearIndicatorHistory}><Text style={{color:C.red,fontSize:12,paddingVertical:8}}>清空触发记录</Text></TouchableOpacity>}
+        <Text style={s.sectionTitle}>预警触发历史（最近100条）</Text>
+        {indicatorHistory.length===0 ? <Text style={s.empty}>暂无触发记录</Text> : indicatorHistory.slice(0,20).map(event=><Text key={event.id} style={s.infoLine}>{event.time} · {event.type==="价格预警"?"价格预警": "指标预警"} · {event.name}（{event.code}） · {event.type==="价格预警"?"目标 ¥"+fmt(event.target):event.indicator+" · "+event.direction} · 报价 ¥{fmt(event.price)}</Text>)}
+        {indicatorHistory.length>0 && <TouchableOpacity onPress={clearIndicatorHistory}><Text style={{color:C.red,fontSize:12,paddingVertical:8}}>清空全部预警记录</Text></TouchableOpacity>}
       </Section>
       <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。所选监控间隔只决定检查缓存报价的频率，不会提高行情源刷新速度。MA/BOLL参考值会在每次监控检查时依据最新日K重新计算；报价本身仍按行情源更新频率刷新，监控间隔不会强制提高报价刷新速度。</Text>
     </Section>
