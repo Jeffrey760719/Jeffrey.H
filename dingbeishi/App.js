@@ -139,10 +139,7 @@ function App() {
     const item={code,name:code};
     setStocks(v=>[...v,item]); setNewCode(""); setTab("自选股");
   };
-  const createAlert = (stock) => {
-    setAlertCode(stock.code); setAlertPrice("");
-    Alert.prompt ? Alert.prompt("设置价格预警","输入目标价格（元）",v=>{const p=Number(v);if(p>0)setAlerts(a=>({...a,[stock.code]:p}));}, "plain-text") : Alert.alert("设置预警","当前安卓版本将通过下方预警设置栏输入价格。");
-  };
+  const createAlert = (stock) => { setAlertCode(stock.code); setAlertPrice(""); };
   const saveAlert = () => {
     const p=Number(alertPrice);
     if (!alertCode || !(p>0)) return Alert.alert("设置提示","请选择股票并输入大于0的价格。");
