@@ -73,7 +73,7 @@ function App() {
       const j = await getJson(API+"/quote?code="+encodeURIComponent(codes));
       const rows = Array.isArray(j.data) ? j.data : [];
       const map = {};
-      rows.forEach(r => {
+      rows.forEach((r,index) => {
         const code = String(r.code || r.symbol || "").toLowerCase();
         const match = stocks.find(x => x.code === code) || (rows.length===1 ? stocks[0] : (rows.length===Math.min(stocks.length,5) ? stocks[index] : null));
         if (match) {
