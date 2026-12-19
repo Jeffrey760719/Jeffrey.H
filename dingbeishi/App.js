@@ -314,7 +314,9 @@ function App() {
     </Section>
     <Section title="价格预警">
       <Text style={s.muted}>已设置的目标价（价格提醒与MA/BOLL指标预警分开管理）</Text>
-      {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><Text key={code} style={s.infoLine}>{code}　目标价 ¥{fmt(p)}　{triggered[code]?"已触发":"监控中"}</Text>)}\n      <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={alertCode===x.code} onPress={()=>setAlertCode(x.code)}/>)}</View>\n      <View style={s.addRow}><TextInput value={alertPrice} onChangeText={setAlertPrice} placeholder="目标价格（元）" placeholderTextColor={C.muted} keyboardType="decimal-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={saveAlert}><Text style={s.goldButtonText}>保存预警</Text></TouchableOpacity></View>
+      {Object.keys(alerts).length===0 ? <Text style={s.empty}>暂无预警条件</Text> : Object.entries(alerts).map(([code,p])=><Text key={code} style={s.infoLine}>{code}　目标价 ¥{fmt(p)}　{triggered[code]?"已触发":"监控中"}</Text>)}
+      <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={alertCode===x.code} onPress={()=>setAlertCode(x.code)}/>)}</View>
+      <View style={s.addRow}><TextInput value={alertPrice} onChangeText={setAlertPrice} placeholder="目标价格（元）" placeholderTextColor={C.muted} keyboardType="decimal-pad" style={s.input}/><TouchableOpacity style={s.goldButton} onPress={saveAlert}><Text style={s.goldButtonText}>保存预警</Text></TouchableOpacity></View>
       <View style={s.inline}><Text style={s.muted}>监控检查间隔</Text>{["30秒","1分钟","3分钟","5分钟","10分钟"].map(x=><Pill key={x} label={x} active={monitor===x} onPress={()=>setMonitor(x)}/>)}</View>
       <Section title="MA / BOLL 指标预警">
         <Text style={s.muted}>选择自选股与指标，保存时读取一次日K并固定当时参考价。</Text>
