@@ -69,6 +69,9 @@ function App() {
   const [klines,setKlines] = useState([]);
   const [period,setPeriod] = useState("day");
   const [indicator,setIndicator] = useState("均线/BOLL");
+  const [maPeriods,setMaPeriods] = useState(["5","10","20","60"]);
+  const [bollPeriod,setBollPeriod] = useState("20");
+  const [bollMultiplier,setBollMultiplier] = useState("2");
   const [monitor,setMonitor] = useState("5分钟");
   const [newCode,setNewCode] = useState("");
   const [alertCode,setAlertCode] = useState("");
@@ -201,7 +204,7 @@ function App() {
   const openStock = async (stock) => {
     setSelected(stock); setTab("个股详情"); setPeriod("day"); setKlines([]); setBusy(true);
     try {
-      const j = await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=30");
+      const j = await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=80");
       setKlines(Array.isArray(j.data)?j.data:[]);
     } catch(e) { setApiMessage("K线获取提示："+e.message); }
     finally { setBusy(false); }
@@ -214,7 +217,7 @@ function App() {
     }
     setBusy(true);
     try {
-      const j=await getJson(API+"/kline?code="+encodeURIComponent(selected.code)+"&period="+p+"&count=30");
+      const j=await getJson(API+"/kline?code="+encodeURIComponent(selected.code)+"&period="+p+"&count=80");
       setKlines(Array.isArray(j.data)?j.data:[]);
     } catch(e) { setApiMessage("K线获取提示："+e.message); }
     finally { setBusy(false); }
@@ -517,6 +520,7 @@ function App() {
     const rows=klines.slice().reverse();
     const chartRows=rows.slice(-30);
     const valueOf=(item,key,alt)=>Number(item?.[key] ?? (alt?item?.[alt]:undefined));
+    const allCloses=rows.map(x=>valueOf(x,"last","close"));
     const closes=chartRows.map(x=>valueOf(x,"last","close"));
     const lows=chartRows.map(x=>valueOf(x,"low","最低价")).filter(v=>Number.isFinite(v)&&v>0);
     const highs=chartRows.map(x=>valueOf(x,"high","最高价")).filter(v=>Number.isFinite(v)&&v>0);
@@ -526,32 +530,35 @@ function App() {
       if(sample.length!==n||sample.some(v=>!Number.isFinite(v)||v<=0))return null;
       return sample.reduce((a,b)=>a+b,0)/n;
     };
-    const maSeries={3:[],7:[],20:[],30:[]};
-    const bollSeries={upper:[],middle:[],lower:[]};
-    chartRows.forEach((item,i)=>{
-      Object.keys(maSeries).forEach(key=>maSeries[key].push(rolling(closes,Number(key),i)));
-      if(i>=19){
-        const sample=closes.slice(i-19,i+1);
+    const maConfig=maPeriods.map((v,i)=>({period:Math.max(2,Math.min(250,parseInt(v,10)||[5,10,20,60][i])),color:["#F5D76E","#58C7E8","#B78BFF","#FFFFFF"][i]}));
+    const bollN=Math.max(2,Math.min(250,parseInt(bollPeriod,10)||20));
+    const bollM=Math.max(0.1,Math.min(5,Number(bollMultiplier)||2));
+    const maSeries=maConfig.map(cfg=>allCloses.map((_,i)=>rolling(allCloses,cfg.period,i)).slice(-30));
+    const bollFull={upper:[],middle:[],lower:[]};
+    allCloses.forEach((_,i)=>{
+      if(i+1>=bollN){
+        const sample=allCloses.slice(i-bollN+1,i+1);
         if(sample.every(v=>Number.isFinite(v)&&v>0)){
-          const mean=sample.reduce((a,b)=>a+b,0)/20;
-          const sd=Math.sqrt(sample.reduce((sum,v)=>sum+Math.pow(v-mean,2),0)/20);
-          bollSeries.middle.push(mean);bollSeries.upper.push(mean+2*sd);bollSeries.lower.push(mean-2*sd);
-        }else{bollSeries.middle.push(null);bollSeries.upper.push(null);bollSeries.lower.push(null);}
-      }else{bollSeries.middle.push(null);bollSeries.upper.push(null);bollSeries.lower.push(null);}
+          const mean=sample.reduce((a,b)=>a+b,0)/bollN;
+          const sd=Math.sqrt(sample.reduce((sum,v)=>sum+Math.pow(v-mean,2),0)/bollN);
+          bollFull.middle.push(mean);bollFull.upper.push(mean+bollM*sd);bollFull.lower.push(mean-bollM*sd);
+        }else{bollFull.middle.push(null);bollFull.upper.push(null);bollFull.lower.push(null);}
+      }else{bollFull.middle.push(null);bollFull.upper.push(null);bollFull.lower.push(null);}
     });
+    const bollSeries={upper:bollFull.upper.slice(-30),middle:bollFull.middle.slice(-30),lower:bollFull.lower.slice(-30)};
     const showMA=indicator==="均线"||indicator==="均线/BOLL";
     const showBoll=indicator==="BOLL"||indicator==="均线/BOLL";
-    const visibleValues=[...maSeries[3],...maSeries[7],...maSeries[20],...maSeries[30],...(showBoll?[...bollSeries.upper,...bollSeries.middle,...bollSeries.lower]:[])].filter(v=>Number.isFinite(v)&&v>0);
+    const visibleValues=[...(showMA?maSeries.flat():[]),...(showBoll?[...bollSeries.upper,...bollSeries.middle,...bollSeries.lower]:[])].filter(v=>Number.isFinite(v)&&v>0);
     const validCloses=closes.filter(v=>Number.isFinite(v)&&v>0);
     const rawMin=lows.length?Math.min(...lows):(validCloses.length?Math.min(...validCloses):0);
     const rawMax=highs.length?Math.max(...highs):(validCloses.length?Math.max(...validCloses):0);
     const chartMin=Math.min(rawMin,...(visibleValues.length?visibleValues:[rawMin]));
     const chartMax=Math.max(rawMax,...(visibleValues.length?visibleValues:[rawMax]));
     const span=Math.max(chartMax-chartMin,0.01);
-    const allCloses=rows.map(x=>valueOf(x,"last","close"));
-    const avg=n=>rolling(allCloses,n,allCloses.length-1);
-    const mid=avg(20), tail=allCloses.slice(-20);
-    const sd=tail.length===20&&tail.every(v=>Number.isFinite(v)&&v>0)&&mid!=null?Math.sqrt(tail.reduce((a,v)=>a+Math.pow(v-mid,2),0)/20):null;
+    const latestMA=maConfig.map(cfg=>rolling(allCloses,cfg.period,allCloses.length-1));
+    const bollMid=bollSeries.middle[bollSeries.middle.length-1] ?? null;
+    const bollUpper=bollSeries.upper[bollSeries.upper.length-1] ?? null;
+    const bollLower=bollSeries.lower[bollSeries.lower.length-1] ?? null;
     const up=Number(quote.change)>=0;
     const volumeRows=rows.slice(-24);
     const chartY=value=>((chartMax-value)/span*118);
@@ -594,10 +601,7 @@ function App() {
             </View>;
           }):<Text style={s.empty}>暂无K线数据，请检查免费接口返回情况</Text>}
           {!busy&&chartRows.length>0&&<View pointerEvents="none" style={{...StyleSheet.absoluteFillObject}}>
-            {showMA&&renderIndicatorDots(maSeries[3], "#F5D76E","ma3-")}
-            {showMA&&renderIndicatorDots(maSeries[7], "#58C7E8","ma7-")}
-            {showMA&&renderIndicatorDots(maSeries[20], "#B78BFF","ma20-")}
-            {showMA&&renderIndicatorDots(maSeries[30], "#FFFFFF","ma30-")}
+            {showMA&&maSeries.map((series,i)=>renderIndicatorDots(series,maConfig[i].color,"ma"+maConfig[i].period+"-"+i+"-"))}
             {showBoll&&renderIndicatorDots(bollSeries.upper, "#FF9F43","boll-u-")}
             {showBoll&&renderIndicatorDots(bollSeries.middle, "#58C7E8","boll-m-")}
             {showBoll&&renderIndicatorDots(bollSeries.lower, "#FF9F43","boll-l-")}
@@ -607,9 +611,13 @@ function App() {
           {volumeRows.map((item,i)=>{const v=Number(item.volume||item.vol)||0;return <View key={i} style={s.volumeSlot}><View style={[s.volumeBar,{height:Math.max(2,v/maxVol*42)}]}/></View>;})}
         </View>
         <View style={s.wrap}>{["均线","BOLL","均线/BOLL"].map(x=><Pill key={x} label={x} active={indicator===x} onPress={()=>setIndicator(x)}/>)}</View>
-        <Text style={s.infoLine}>图中指标点颜色：MA3黄、MA7蓝、MA20紫、MA30白；BOLL上/下轨橙色、中轨蓝色。</Text>
-        <Text style={s.infoLine}>MA3 {fmt(avg(3))}　MA7 {fmt(avg(7))}　MA20 {fmt(mid)}　MA30 {fmt(avg(30))}</Text>
-        <Text style={s.infoLine}>BOLL上轨 {fmt(mid!=null&&sd!=null?mid+2*sd:null)}　中轨 {fmt(mid)}　下轨 {fmt(mid!=null&&sd!=null?mid-2*sd:null)}</Text>
+        <View style={s.parameterPanel}>
+          <Text style={s.parameterTitle}>均线参数（周期）</Text>
+          <View style={s.parameterRow}>{maConfig.map((cfg,i)=><View key={i} style={s.parameterCell}><Text style={s.parameterLabel}>MA{i+1}</Text><TextInput value={maPeriods[i]} onChangeText={v=>setMaPeriods(old=>old.map((x,k)=>k===i?v:x))} keyboardType="number-pad" style={s.parameterInput}/><Text style={[s.parameterValue,{color:cfg.color}]}>{fmt(latestMA[i])}</Text></View>)}</View>
+          <Text style={s.parameterTitle}>BOLL 参数（N，倍数）</Text>
+          <View style={s.parameterRow}><View style={s.parameterCell}><Text style={s.parameterLabel}>N 周期</Text><TextInput value={bollPeriod} onChangeText={setBollPeriod} keyboardType="number-pad" style={s.parameterInput}/></View><View style={s.parameterCell}><Text style={s.parameterLabel}>M 倍数</Text><TextInput value={bollMultiplier} onChangeText={setBollMultiplier} keyboardType="decimal-pad" style={s.parameterInput}/></View><View style={s.parameterCell}><Text style={s.parameterLabel}>上轨</Text><Text style={s.parameterValue}>{fmt(bollUpper)}</Text></View><View style={s.parameterCell}><Text style={s.parameterLabel}>中轨</Text><Text style={s.parameterValue}>{fmt(bollMid)}</Text></View><View style={s.parameterCell}><Text style={s.parameterLabel}>下轨</Text><Text style={s.parameterValue}>{fmt(bollLower)}</Text></View></View>
+          <Text style={s.note}>默认均线 MA5/10/20/60；BOLL 默认 N=20、M=2。修改参数后按新参数即时重算。数据不足时显示 --。</Text>
+        </View>
         <Text style={s.note}>图表按接口实际返回的开、高、低、收及成交量字段绘制；缺少字段时不伪造数据。分钟K线暂不请求，避免产生费用。</Text>
       </Section>
       <Section title="盘口 / 成交明细"><Text style={s.note}>当前免费接口未接入五档委托和逐笔成交数据，因此暂不显示模拟盘口。</Text></Section>
@@ -658,6 +666,6 @@ function App() {
   </SafeAreaView>;
 }
 const s=StyleSheet.create({
- root:{flex:1,backgroundColor:C.bg},main:{flex:1},content:{padding:16,paddingBottom:26},topLine:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:18},brand:{fontSize:27,fontWeight:"800",color:C.gold,letterSpacing:2},subBrand:{color:C.muted,fontSize:11,marginTop:3},pageTitle:{fontSize:23,fontWeight:"800",color:C.gold,marginBottom:18},marketStrip:{backgroundColor:C.panel,borderRadius:10,padding:11,marginBottom:14,borderWidth:1,borderColor:C.line},marketLabel:{fontSize:11,color:C.gold,marginBottom:4},marketText:{fontSize:12,color:C.muted},section:{backgroundColor:C.panel,borderRadius:12,padding:13,marginBottom:13,borderWidth:1,borderColor:C.line},sectionHead:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:10},sectionTitle:{fontSize:15,fontWeight:"700",color:C.text},muted:{color:C.muted,fontSize:12},stockRow:{flexDirection:"row",alignItems:"center",paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.line},stockName:{color:C.text,fontSize:14,fontWeight:"700"},stockCode:{color:C.muted,fontSize:11,marginTop:3},price:{fontSize:17,fontWeight:"800"},change:{fontSize:12,marginTop:3},alertButton:{marginLeft:12,paddingVertical:7,paddingHorizontal:10,borderRadius:7,backgroundColor:"#332A18"},addRow:{flexDirection:"row",alignItems:"center",marginTop:12},input:{flex:1,minHeight:42,color:C.text,backgroundColor:C.panel2,borderColor:C.line,borderWidth:1,borderRadius:8,paddingHorizontal:10,marginVertical:5},goldButton:{backgroundColor:C.gold,paddingHorizontal:15,paddingVertical:11,borderRadius:8,marginLeft:8,alignItems:"center",justifyContent:"center"},goldButtonText:{color:"#11151B",fontWeight:"800",fontSize:12},goldButtonFull:{backgroundColor:C.gold,padding:14,borderRadius:9,alignItems:"center",marginTop:8,marginBottom:12},empty:{color:C.muted,fontSize:12,paddingVertical:12},inline:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:6,marginTop:12},pill:{paddingVertical:7,paddingHorizontal:10,borderRadius:7,borderWidth:1,borderColor:C.line,backgroundColor:C.panel2,marginRight:6,marginBottom:7},pillActive:{borderColor:C.gold,backgroundColor:"#2B2519"},pillText:{color:C.muted,fontSize:11},note:{fontSize:11,color:C.muted,lineHeight:18,marginTop:8},foot:{fontSize:10,color:C.muted,textAlign:"center",marginTop:2},nav:{height:62,backgroundColor:"#0D1219",borderTopWidth:1,borderTopColor:C.line,flexDirection:"row",alignItems:"center",justifyContent:"space-around",paddingBottom:3},navItem:{flex:1,alignItems:"center",justifyContent:"center"},navIcon:{fontSize:20,marginBottom:2},navText:{fontSize:10},back:{color:C.gold,fontSize:13,marginBottom:14},bigPrice:{color:C.gold,fontSize:28,fontWeight:"800",marginTop:8,marginBottom:4},wrap:{flexDirection:"row",flexWrap:"wrap",alignItems:"center"},chartBox:{height:150,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",padding:10,marginBottom:12},barCol:{flex:1,height:"100%",justifyContent:"flex-end",alignItems:"center"},candle:{width:6,borderRadius:2,minHeight:8},detailHeader:{flexDirection:"row",alignItems:"center",justifyContent:"space-between",marginBottom:12},pricePanel:{backgroundColor:C.panel,borderRadius:12,padding:14,marginBottom:12,borderWidth:1,borderColor:C.line},detailPrice:{fontSize:34,fontWeight:"900"},detailChange:{fontSize:15,fontWeight:"700",marginTop:3,marginBottom:12},quoteGrid:{flexDirection:"row",flexWrap:"wrap",borderTopWidth:1,borderTopColor:C.line,paddingTop:10},quoteCell:{width:"33.33%",paddingVertical:7},quoteValue:{color:C.text,fontSize:12,marginTop:3},chartLegend:{flexDirection:"row",justifyContent:"space-between",marginBottom:8},candleChart:{height:140,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"stretch",justifyContent:"space-around",paddingHorizontal:5,position:"relative",overflow:"hidden"},candleSlot:{flex:1,height:118,marginTop:8,position:"relative",alignItems:"center"},wick:{position:"absolute",width:1.5},candleBody:{position:"absolute",width:5,borderWidth:0.5,borderColor:"#0B1118"},volumeChart:{height:48,backgroundColor:C.panel2,marginTop:2,marginBottom:12,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",paddingHorizontal:5},volumeSlot:{flex:1,alignItems:"center",justifyContent:"flex-end",height:"100%"},volumeBar:{width:5,backgroundColor:C.blue,minHeight:2},marketIntro:{backgroundColor:C.panel,borderRadius:10,padding:13,marginBottom:12,borderWidth:1,borderColor:C.line},marketIntroTitle:{color:C.gold,fontSize:17,fontWeight:"800",marginBottom:4},sectorHeader:{flexDirection:"row",paddingVertical:9,borderBottomWidth:1,borderBottomColor:C.line},sectorHeadText:{flex:1,color:C.muted,fontSize:11,textAlign:"right"},sectorRow:{flexDirection:"row",alignItems:"center",paddingVertical:13,borderBottomWidth:1,borderBottomColor:C.line},sectorName:{flex:1,color:C.text,fontSize:13,fontWeight:"700"},sectorUnavailable:{flex:2,color:C.muted,fontSize:11,textAlign:"right"},infoLine:{color:C.text,fontSize:11,paddingVertical:5},ruleRow:{flexDirection:"row",alignItems:"center",paddingVertical:8,borderBottomWidth:1,borderBottomColor:C.line},dayChip:{flexDirection:"row",alignItems:"center",backgroundColor:C.panel2,borderRadius:7,paddingHorizontal:7,marginRight:5,marginBottom:8},dayInput:{color:C.text,width:30,padding:4,textAlign:"center"},page:{flex:1}
+ root:{flex:1,backgroundColor:C.bg},main:{flex:1},content:{padding:16,paddingBottom:26},topLine:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:18},brand:{fontSize:27,fontWeight:"800",color:C.gold,letterSpacing:2},subBrand:{color:C.muted,fontSize:11,marginTop:3},pageTitle:{fontSize:23,fontWeight:"800",color:C.gold,marginBottom:18},marketStrip:{backgroundColor:C.panel,borderRadius:10,padding:11,marginBottom:14,borderWidth:1,borderColor:C.line},marketLabel:{fontSize:11,color:C.gold,marginBottom:4},marketText:{fontSize:12,color:C.muted},section:{backgroundColor:C.panel,borderRadius:12,padding:13,marginBottom:13,borderWidth:1,borderColor:C.line},sectionHead:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:10},sectionTitle:{fontSize:15,fontWeight:"700",color:C.text},muted:{color:C.muted,fontSize:12},stockRow:{flexDirection:"row",alignItems:"center",paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.line},stockName:{color:C.text,fontSize:14,fontWeight:"700"},stockCode:{color:C.muted,fontSize:11,marginTop:3},price:{fontSize:17,fontWeight:"800"},change:{fontSize:12,marginTop:3},alertButton:{marginLeft:12,paddingVertical:7,paddingHorizontal:10,borderRadius:7,backgroundColor:"#332A18"},addRow:{flexDirection:"row",alignItems:"center",marginTop:12},input:{flex:1,minHeight:42,color:C.text,backgroundColor:C.panel2,borderColor:C.line,borderWidth:1,borderRadius:8,paddingHorizontal:10,marginVertical:5},goldButton:{backgroundColor:C.gold,paddingHorizontal:15,paddingVertical:11,borderRadius:8,marginLeft:8,alignItems:"center",justifyContent:"center"},goldButtonText:{color:"#11151B",fontWeight:"800",fontSize:12},goldButtonFull:{backgroundColor:C.gold,padding:14,borderRadius:9,alignItems:"center",marginTop:8,marginBottom:12},empty:{color:C.muted,fontSize:12,paddingVertical:12},inline:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:6,marginTop:12},pill:{paddingVertical:7,paddingHorizontal:10,borderRadius:7,borderWidth:1,borderColor:C.line,backgroundColor:C.panel2,marginRight:6,marginBottom:7},pillActive:{borderColor:C.gold,backgroundColor:"#2B2519"},pillText:{color:C.muted,fontSize:11},note:{fontSize:11,color:C.muted,lineHeight:18,marginTop:8},foot:{fontSize:10,color:C.muted,textAlign:"center",marginTop:2},nav:{height:62,backgroundColor:"#0D1219",borderTopWidth:1,borderTopColor:C.line,flexDirection:"row",alignItems:"center",justifyContent:"space-around",paddingBottom:3},navItem:{flex:1,alignItems:"center",justifyContent:"center"},navIcon:{fontSize:20,marginBottom:2},navText:{fontSize:10},back:{color:C.gold,fontSize:13,marginBottom:14},bigPrice:{color:C.gold,fontSize:28,fontWeight:"800",marginTop:8,marginBottom:4},wrap:{flexDirection:"row",flexWrap:"wrap",alignItems:"center"},chartBox:{height:150,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",padding:10,marginBottom:12},barCol:{flex:1,height:"100%",justifyContent:"flex-end",alignItems:"center"},candle:{width:6,borderRadius:2,minHeight:8},detailHeader:{flexDirection:"row",alignItems:"center",justifyContent:"space-between",marginBottom:12},pricePanel:{backgroundColor:C.panel,borderRadius:12,padding:14,marginBottom:12,borderWidth:1,borderColor:C.line},detailPrice:{fontSize:34,fontWeight:"900"},detailChange:{fontSize:15,fontWeight:"700",marginTop:3,marginBottom:12},quoteGrid:{flexDirection:"row",flexWrap:"wrap",borderTopWidth:1,borderTopColor:C.line,paddingTop:10},quoteCell:{width:"33.33%",paddingVertical:7},quoteValue:{color:C.text,fontSize:12,marginTop:3},chartLegend:{flexDirection:"row",justifyContent:"space-between",marginBottom:8},candleChart:{height:140,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"stretch",justifyContent:"space-around",paddingHorizontal:5,position:"relative",overflow:"hidden"},parameterPanel:{backgroundColor:C.panel2,borderRadius:8,padding:10,marginTop:8},parameterTitle:{color:C.gold,fontSize:11,fontWeight:"700",marginBottom:7,marginTop:3},parameterRow:{flexDirection:"row",flexWrap:"wrap",alignItems:"center",marginBottom:7},parameterCell:{minWidth:52,flex:1,marginRight:5,marginBottom:5},parameterLabel:{color:C.muted,fontSize:10},parameterInput:{color:C.text,backgroundColor:C.panel,borderColor:C.line,borderWidth:1,borderRadius:5,paddingHorizontal:5,paddingVertical:4,minHeight:29,textAlign:"center",fontSize:11,marginTop:3},parameterValue:{color:C.text,fontSize:10,marginTop:4,fontWeight:"700"},candleSlot:{flex:1,height:118,marginTop:8,position:"relative",alignItems:"center"},wick:{position:"absolute",width:1.5},candleBody:{position:"absolute",width:5,borderWidth:0.5,borderColor:"#0B1118"},volumeChart:{height:48,backgroundColor:C.panel2,marginTop:2,marginBottom:12,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",paddingHorizontal:5},volumeSlot:{flex:1,alignItems:"center",justifyContent:"flex-end",height:"100%"},volumeBar:{width:5,backgroundColor:C.blue,minHeight:2},marketIntro:{backgroundColor:C.panel,borderRadius:10,padding:13,marginBottom:12,borderWidth:1,borderColor:C.line},marketIntroTitle:{color:C.gold,fontSize:17,fontWeight:"800",marginBottom:4},sectorHeader:{flexDirection:"row",paddingVertical:9,borderBottomWidth:1,borderBottomColor:C.line},sectorHeadText:{flex:1,color:C.muted,fontSize:11,textAlign:"right"},sectorRow:{flexDirection:"row",alignItems:"center",paddingVertical:13,borderBottomWidth:1,borderBottomColor:C.line},sectorName:{flex:1,color:C.text,fontSize:13,fontWeight:"700"},sectorUnavailable:{flex:2,color:C.muted,fontSize:11,textAlign:"right"},infoLine:{color:C.text,fontSize:11,paddingVertical:5},ruleRow:{flexDirection:"row",alignItems:"center",paddingVertical:8,borderBottomWidth:1,borderBottomColor:C.line},dayChip:{flexDirection:"row",alignItems:"center",backgroundColor:C.panel2,borderRadius:7,paddingHorizontal:7,marginRight:5,marginBottom:8},dayInput:{color:C.text,width:30,padding:4,textAlign:"center"},page:{flex:1}
 });
 export default App;
