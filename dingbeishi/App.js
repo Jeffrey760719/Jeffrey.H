@@ -10,6 +10,8 @@ const initialStocks = [
   {code:"sh600000", name:"浦发银行"}
 ];
 const fmt = (v, n=2) => Number.isFinite(Number(v)) ? Number(v).toFixed(n) : "--";
+const INDICATOR_PERIODS = [{value:"day",label:"日K"},{value:"week",label:"周K"},{value:"month",label:"月K"},{value:"m1",label:"分时"},{value:"m30",label:"30分钟"},{value:"m60",label:"60分钟"},{value:"m120",label:"120分钟"}];
+const periodLabel = (value) => INDICATOR_PERIODS.find(x=>x.value===value)?.label || "日K";
 const marketCode = (v) => {
   const s = String(v || "").trim().toLowerCase().replace(/\D/g,"");
   if (!/^\d{6}$/.test(s)) return "";
@@ -95,6 +97,7 @@ function App() {
   const [indicatorDirection,setIndicatorDirection] = useState("向上触及");
   const [indicatorBelow,setIndicatorBelow] = useState("1");
   const [indicatorAbove,setIndicatorAbove] = useState("1");
+  const [indicatorPeriod,setIndicatorPeriod] = useState("day");
   const [storageReady,setStorageReady] = useState(false);
   const lastQuotePrices = useRef({});
 
@@ -278,14 +281,17 @@ function App() {
         });
 
         const activeRules = indicatorAlerts.filter(rule=>rule.enabled && !triggered["indicator:"+rule.id]);
-        const codes = [...new Set(activeRules.map(rule=>rule.code))];
+        const ruleDataKey = (rule) => rule.code+"|"+(rule.period || "day");
+        const dataKeys = [...new Set(activeRules.map(ruleDataKey))];
         const latestValues = {};
-        for (const code of codes) {
+        for (const dataKey of dataKeys) {
+          const [code, rulePeriod] = dataKey.split("|");
           try {
-            const j = await getJson(API+"/kline?code="+encodeURIComponent(code)+"&period=day&count=80");
-            latestValues[code] = calcIndicatorValues(j.data);
+            const j = await getJson(API+"/kline?code="+encodeURIComponent(code)+"&period="+encodeURIComponent(rulePeriod)+"&count=80");
+            const rows = Array.isArray(j.data) ? j.data : [];
+            if (rows.length) latestValues[dataKey] = calcIndicatorValues(rows);
           } catch (e) {
-            // 某只股票日K暂时不可用时，保留该规则上次参考值，不用旧值伪装成新计算结果。
+            // 本轮所选周期数据不可用时，不使用旧参考值触发预警。
           }
         }
         if (!alive) return;
@@ -293,7 +299,7 @@ function App() {
         const updates = {};
         const fired = [];
         activeRules.forEach(rule=>{
-          const reference = latestValues[rule.code]?.[rule.indicator];
+          const reference = latestValues[ruleDataKey(rule)]?.[rule.indicator];
           if (!(Number(reference)>0)) return;
           updates[rule.id] = Number(reference);
           const price = Number(freshQuotes[rule.code]?.last);
@@ -359,17 +365,18 @@ function App() {
       return Alert.alert("偏差范围","上下偏差请输入0到20之间的百分比。");
     try {
       setBusy(true);
-      const j=await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=80");
-      const values=calcIndicatorValues(j.data);
+      const j=await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period="+encodeURIComponent(indicatorPeriod)+"&count=80");
+      const rows=Array.isArray(j.data)?j.data:[];
+      const values=calcIndicatorValues(rows);
       const reference=values[indicatorName];
-      if (!(Number(reference)>0)) return Alert.alert("指标数据不足","该股票暂时没有足够日K数据计算 "+indicatorName+"。");
-      const rule={id:stock.code+"_"+indicatorName+"_"+Date.now(),code:stock.code,name:stock.name,indicator:indicatorName,reference:Number(reference),below,above,direction:indicatorDirection,enabled:true};
+      if (!(Number(reference)>0)) return Alert.alert("指标数据不足","该股票当前"+periodLabel(indicatorPeriod)+"数据不足，无法计算 "+indicatorName+"。");
+      const rule={id:stock.code+"_"+indicatorName+"_"+indicatorPeriod+"_"+Date.now(),code:stock.code,name:stock.name,indicator:indicatorName,period:indicatorPeriod,reference:Number(reference),below,above,direction:indicatorDirection,enabled:true};
       const savedId=editingRuleId || rule.id;
       setIndicatorAlerts(v=>editingRuleId ? v.map(x=>x.id===editingRuleId?{...rule,id:editingRuleId}:x) : [...v,rule]);
       setEditingRuleId(null);
       setTriggered(v=>({...v,["indicator:"+savedId]:false}));
-      Alert.alert("已保存","指标参考价 ¥"+fmt(reference)+" 已保存到本机。之后每次监控检查都会重新计算指标参考值；价格判断仍使用最近一次成功获取的报价缓存。");
-    } catch(e) { Alert.alert("设置失败","暂时无法读取日K指标数据："+e.message); }
+      Alert.alert("已保存","已按"+periodLabel(indicatorPeriod)+"最新读取的K线计算参考价 ¥"+fmt(reference)+"。之后每次监控都会重新读取该周期K线并重算；若行情源不支持该周期，本轮将跳过，不沿用旧参考值。");
+    } catch(e) { Alert.alert("设置失败","暂时无法读取"+periodLabel(indicatorPeriod)+"数据："+e.message); }
     finally { setBusy(false); }
   };
 
@@ -381,6 +388,7 @@ function App() {
     setIndicatorDirection(rule.direction);
     setIndicatorBelow(String(rule.below));
     setIndicatorAbove(String(rule.above));
+    setIndicatorPeriod(rule.period || "day");
     Alert.alert("修改预警","已载入该条件。调整参数后点击“保存修改”即可更新参考价。");
   };
   const toggleIndicatorAlert = (id) => {
@@ -472,7 +480,9 @@ function App() {
       <TouchableOpacity style={s.goldButtonFull} onPress={saveAlert}><Text style={s.goldButtonText}>保存涨跌幅预警</Text></TouchableOpacity>
       <View style={s.inline}><Text style={s.muted}>监控检查间隔</Text>{["30秒","1分钟","3分钟","5分钟","10分钟"].map(x=><Pill key={x} label={x} active={monitor===x} onPress={()=>setMonitor(x)}/>)}</View>
       <Section title="MA / BOLL 指标预警">
-        <Text style={s.muted}>选择自选股与指标，保存时先计算参考价；之后每次监控检查都会重新读取最新日K并重算MA/BOLL参考值。</Text>
+        <Text style={s.muted}>每条规则独立选择K线周期。保存及每次监控时，均按该周期最新读取的数据重新计算MA/BOLL；该周期数据不可用时跳过本轮，不套用其他周期或旧参考值。</Text>
+        <View style={s.wrap}>{INDICATOR_PERIODS.map(x=><Pill key={x.value} label={x.label} active={indicatorPeriod===x.value} onPress={()=>setIndicatorPeriod(x.value)}/>)}</View>
+        <Text style={s.note}>注意：当前免费行情档可能不提供分钟K线。选择分时/分钟周期时，只有数据源实际返回该周期数据才会计算和监控，不会用日K数据代替。</Text>
         <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={indicatorCode===x.code} onPress={()=>setIndicatorCode(x.code)}/>)}</View>
         <View style={s.wrap}>{["MA3","MA7","MA20","MA30","BOLL上轨","BOLL中轨","BOLL下轨"].map(x=><Pill key={x} label={x} active={indicatorName===x} onPress={()=>setIndicatorName(x)}/>)}</View>
         <View style={s.wrap}>{["向上触及","向下触及"].map(x=><Pill key={x} label={x} active={indicatorDirection===x} onPress={()=>setIndicatorDirection(x)}/>)}</View>
@@ -483,7 +493,7 @@ function App() {
         </View>
         {indicatorAlerts.length===0 ? <Text style={s.empty}>暂无MA / BOLL指标预警</Text> : indicatorAlerts.map(rule=><View key={rule.id} style={s.ruleRow}>
           <View style={{flex:1}}>
-            <Text style={s.infoLine}>{rule.name} {rule.code} · {rule.indicator}</Text>
+            <Text style={s.infoLine}>{rule.name} {rule.code} · {periodLabel(rule.period || "day")} · {rule.indicator}</Text>
             <Text style={s.muted}>参考 ¥{fmt(rule.reference)} · -{fmt(rule.below)}% / +{fmt(rule.above)}% · {rule.direction}</Text>
             <Text style={s.muted}>{!rule.enabled?"已暂停":triggered["indicator:"+rule.id]?"已触发":"监控中"}</Text>
             <View style={s.inline}>
