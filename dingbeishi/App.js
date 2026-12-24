@@ -208,8 +208,8 @@ function App() {
   };
   const loadPeriod = async (p) => {
     setPeriod(p); if (!selected) return;
-    if (p==="m30" || p==="m60" || p==="m120") {
-      setApiMessage("免费行情档不提供分钟K线，当前保留周期切换入口。");
+    if (p==="m1" || p==="m30" || p==="m60" || p==="m120") {
+      setApiMessage("为避免产生费用，免费开发阶段暂不请求分钟K线接口；日K、周K、月K仍可读取。");
       return;
     }
     setBusy(true);
@@ -512,26 +512,70 @@ function App() {
     <Text style={s.foot}>数据更新：{lastUpdate || "等待首次连接"} · 免费行情存在延迟及额度限制</Text>
   </ScrollView>;
 
-  const renderDetail = () => <ScrollView contentContainerStyle={s.content}>
-    <TouchableOpacity onPress={()=>setTab("自选股")}><Text style={s.back}>‹ 返回自选股</Text></TouchableOpacity>
-    <Text style={s.brand}>{selected?.name || selected?.code}</Text><Text style={s.stockCode}>{selected?.code}</Text>
-    <Text style={[s.bigPrice,{color:Number(quotes[selected?.code]?.change)>=0?C.red:C.green}]}>{fmt(quotes[selected?.code]?.last)}</Text>
-    <Text style={s.muted}>报价日期：{quotes[selected?.code]?.date || "尚无数据日期"}</Text>
-    <Section title="走势周期">
-      <View style={s.wrap}>{[["分时","m1"],["30分钟","m30"],["60分钟","m60"],["120分钟","m120"],["周K","week"],["月K","month"]].map(([n,p])=><Pill key={p} label={n} active={period===p || (p==="m1"&&period==="day")} onPress={()=>loadPeriod(p)}/>)}</View>
-    </Section>
-    <Section title="K线图">
-      <View style={s.chartBox}>
-        {busy ? <ActivityIndicator color={C.gold}/> : closes.length ? closes.slice(-20).map((v,i)=><View key={i} style={s.barCol}><View style={[s.candle,{height:Math.max(8,Math.min(118,(v/Math.max(...closes))*118)),backgroundColor:i>0&&v>=closes[Math.max(0,i-1)]?C.red:C.green}]}/></View>) : <Text style={s.empty}>暂无K线数据</Text>}
+  const renderDetail = () => {
+    const quote=quotes[selected?.code] || {};
+    const rows=klines.slice().reverse();
+    const nums=(key,alt)=>rows.map(x=>Number(x[key] ?? (alt?x[alt]:undefined))).filter(v=>Number.isFinite(v));
+    const closes=rows.map(x=>Number(x.last ?? x.close)).filter(v=>Number.isFinite(v)&&v>0);
+    const lows=nums("low","最低价"), highs=nums("high","最高价");
+    const chartMin=lows.length?Math.min(...lows): (closes.length?Math.min(...closes):0);
+    const chartMax=highs.length?Math.max(...highs):(closes.length?Math.max(...closes):0);
+    const span=Math.max(chartMax-chartMin,0.01);
+    const avg=n=>closes.length>=n?closes.slice(-n).reduce((a,b)=>a+b,0)/n:null;
+    const mid=avg(20), tail=closes.slice(-20);
+    const sd=tail.length===20&&mid!=null?Math.sqrt(tail.reduce((a,v)=>a+Math.pow(v-mid,2),0)/20):null;
+    const up=Number(quote.change)>=0;
+    const volumeRows=rows.slice(-24);
+    const maxVol=Math.max(1,...volumeRows.map(x=>Number(x.volume||x.vol)||0));
+    return <ScrollView contentContainerStyle={s.content}>
+      <TouchableOpacity onPress={()=>setTab("自选股")}><Text style={s.back}>‹ 返回自选股</Text></TouchableOpacity>
+      <View style={s.detailHeader}>
+        <View style={{flex:1}}><Text style={s.brand}>{selected?.name || selected?.code}</Text><Text style={s.stockCode}>{selected?.code}　{quote.date||"行情日期待更新"}</Text></View>
+        <Pill label="刷新行情" active onPress={async()=>{await refreshQuotes();if(selected)loadPeriod(period);}}/>
       </View>
-      <View style={s.wrap}>{["均线","BOLL","均线/BOLL"].map(x=><Pill key={x} label={x} active={indicator===x} onPress={()=>setIndicator(x)}/>)}</View>
-      <Text style={s.note}>显示口径：日/周/月K免费接口为前复权；分钟K线需要付费档位。图表为当前阶段的简化走势展示。</Text>
-      <Text style={s.infoLine}>MA3 {fmt(ma(3))}　MA7 {fmt(ma(7))}　MA20 {fmt(ma(20))}</Text>
-      <Text style={s.infoLine}>MA30 {fmt(ma(30))}</Text>
-      <Text style={s.infoLine}>BOLL中轨 {fmt(bollMid)}　上轨 {fmt(bollMid!=null&&bollStd!=null?bollMid+2*bollStd:null)}　下轨 {fmt(bollMid!=null&&bollStd!=null?bollMid-2*bollStd:null)}</Text>
-    </Section>
-    <TouchableOpacity style={s.goldButtonFull} onPress={()=>{if(!stocks.some(x=>x.code===selected?.code))setStocks(v=>[...v,selected]);setTab("自选股");}}><Text style={s.goldButtonText}>＋ 加入自选股</Text></TouchableOpacity>
-  </ScrollView>;
+      <View style={s.pricePanel}>
+        <Text style={[s.detailPrice,{color:up?C.red:C.green}]}>{fmt(quote.last)}</Text>
+        <Text style={[s.detailChange,{color:up?C.red:C.green}]}>{quote.change==null?"涨跌幅 --":((up?"+":"")+fmt(quote.change)+"%")}</Text>
+        <View style={s.quoteGrid}>
+          {[["今开",quote.open],["最高",quote.high],["最低",quote.low],["昨收",quote.previousClose],["成交量",quote.volume],["成交额",quote.amount]].map(([label,value])=><View key={label} style={s.quoteCell}><Text style={s.muted}>{label}</Text><Text style={s.quoteValue}>{value==null?"--":(typeof value==="number"?fmt(value):String(value))}</Text></View>)}
+        </View>
+      </View>
+      <Section title="走势周期" right={<Text style={s.muted}>免费数据</Text>}>
+        <View style={s.wrap}>{[["日K","day"],["周K","week"],["月K","month"],["分时","m1"],["30分","m30"],["60分","m60"]].map(([n,p])=><Pill key={p} label={n} active={period===p} onPress={()=>loadPeriod(p)}/>)}</View>
+      </Section>
+      <Section title={periodLabel(period)+" 走势"}>
+        <View style={s.chartLegend}><Text style={s.muted}>红涨 · 绿跌</Text><Text style={s.muted}>{rows.length?("共 "+rows.length+" 根K线"):"等待K线数据"}</Text></View>
+        <View style={s.candleChart}>
+          {busy?<ActivityIndicator color={C.gold}/>:rows.length?rows.slice(-30).map((item,i)=>{
+            const o=Number(item.open ?? item.first ?? item.last ?? item.close);
+            const cl=Number(item.last ?? item.close);
+            const hi=Number(item.high ?? Math.max(o,cl));
+            const lo=Number(item.low ?? Math.min(o,cl));
+            const valid=[o,cl,hi,lo].every(Number.isFinite);
+            if(!valid)return <View key={i} style={s.candleSlot}/>;
+            const top=(chartMax-hi)/span*118;
+            const bottom=(chartMax-lo)/span*118;
+            const bodyTop=(chartMax-Math.max(o,cl))/span*118;
+            const bodyHeight=Math.max(3,Math.abs(o-cl)/span*118);
+            const rising=cl>=o;
+            return <View key={i} style={s.candleSlot}>
+              <View style={[s.wick,{top:Math.max(0,top),height:Math.max(2,bottom-top),backgroundColor:rising?C.red:C.green}]}/>
+              <View style={[s.candleBody,{top:Math.max(0,bodyTop),height:bodyHeight,backgroundColor:rising?C.red:C.green}]}/>
+            </View>;
+          }):<Text style={s.empty}>暂无K线数据，请检查免费接口返回情况</Text>}
+        </View>
+        <View style={s.volumeChart}>
+          {volumeRows.map((item,i)=>{const v=Number(item.volume||item.vol)||0;return <View key={i} style={s.volumeSlot}><View style={[s.volumeBar,{height:Math.max(2,v/maxVol*42)}]}/></View>;})}
+        </View>
+        <View style={s.wrap}>{["均线","BOLL","均线/BOLL"].map(x=><Pill key={x} label={x} active={indicator===x} onPress={()=>setIndicator(x)}/>)}</View>
+        <Text style={s.infoLine}>MA3 {fmt(avg(3))}　MA7 {fmt(avg(7))}　MA20 {fmt(mid)}　MA30 {fmt(avg(30))}</Text>
+        <Text style={s.infoLine}>BOLL上轨 {fmt(mid!=null&&sd!=null?mid+2*sd:null)}　中轨 {fmt(mid)}　下轨 {fmt(mid!=null&&sd!=null?mid-2*sd:null)}</Text>
+        <Text style={s.note}>图表按接口实际返回的开、高、低、收及成交量字段绘制；缺少字段时不伪造数据。分钟K线暂不请求，避免产生费用。</Text>
+      </Section>
+      <Section title="盘口 / 成交明细"><Text style={s.note}>当前免费接口未接入五档委托和逐笔成交数据，因此暂不显示模拟盘口。</Text></Section>
+      <TouchableOpacity style={s.goldButtonFull} onPress={()=>{if(!stocks.some(x=>x.code===selected?.code))setStocks(v=>[...v,selected]);setTab("自选股");}}><Text style={s.goldButtonText}>＋ 加入自选股</Text></TouchableOpacity>
+    </ScrollView>;
+  };
 
   const renderPicker = () => <ScrollView contentContainerStyle={s.content}>
     <Text style={s.pageTitle}>选股器</Text>
@@ -544,12 +588,20 @@ function App() {
   </ScrollView>;
 
   const renderMarket = () => <ScrollView contentContainerStyle={s.content}>
-    <Text style={s.pageTitle}>A股行情</Text>
-    <View style={s.wrap}>{["沪深A股","沪市","深市","创业板","科创板","北交所"].map(x=><Pill key={x} label={x} active={boards.includes(x)} onPress={()=>setBoards(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x])}/>)}</View>
-    <Section title="自选股涨跌排行" right={<Pill label="刷新" onPress={refreshQuotes}/>}>
-      {sorted.map((item,i)=><StockRow key={item.code} item={item} onPress={()=>openStock(item)} onAlert={()=>createAlert(item)}/>)}
+    <Text style={s.pageTitle}>A股 / 板块行情</Text>
+    <View style={s.marketIntro}><Text style={s.marketIntroTitle}>市场观察</Text><Text style={s.muted}>免费数据模式 · 不调用付费板块接口</Text></View>
+    <Section title="市场分类">
+      <View style={s.wrap}>{["沪深A股","沪市","深市","创业板","科创板","北交所"].map(x=><Pill key={x} label={x} active={boards.includes(x)} onPress={()=>setBoards(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x])}/>)}</View>
     </Section>
-    <Text style={s.note}>当前榜单基于已加入自选股的行情；全市场板块成分与涨跌排行榜需下一阶段接入。</Text>
+    <Section title="自选股行情" right={<Pill label="刷新" active onPress={refreshQuotes}/>}>
+      {sorted.map(item=><StockRow key={item.code} item={item} onPress={()=>openStock(item)} onAlert={()=>createAlert(item)}/>)}
+      {!sorted.length&&<Text style={s.empty}>暂无自选股行情</Text>}
+    </Section>
+    <Section title="板块行情（界面预留）">
+      <View style={s.sectorHeader}><Text style={[s.sectorHeadText,{flex:1.5}]}>板块名称</Text><Text style={s.sectorHeadText}>最新指数</Text><Text style={s.sectorHeadText}>涨跌幅</Text></View>
+      {["行业板块","概念板块","地域板块"].map(x=><View key={x} style={s.sectorRow}><Text style={s.sectorName}>{x}</Text><Text style={s.sectorUnavailable}>免费接口暂未提供</Text></View>)}
+      <Text style={s.note}>目前不请求收费的板块列表、板块详情和成分股接口。待有免费数据来源后，再显示真实指数、涨跌幅、成交额及领涨个股。</Text>
+    </Section>
   </ScrollView>;
 
   const renderSim = () => <ScrollView contentContainerStyle={s.content}>
@@ -566,6 +618,6 @@ function App() {
   </SafeAreaView>;
 }
 const s=StyleSheet.create({
- root:{flex:1,backgroundColor:C.bg},main:{flex:1},content:{padding:16,paddingBottom:26},topLine:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:18},brand:{fontSize:27,fontWeight:"800",color:C.gold,letterSpacing:2},subBrand:{color:C.muted,fontSize:11,marginTop:3},pageTitle:{fontSize:23,fontWeight:"800",color:C.gold,marginBottom:18},marketStrip:{backgroundColor:C.panel,borderRadius:10,padding:11,marginBottom:14,borderWidth:1,borderColor:C.line},marketLabel:{fontSize:11,color:C.gold,marginBottom:4},marketText:{fontSize:12,color:C.muted},section:{backgroundColor:C.panel,borderRadius:12,padding:13,marginBottom:13,borderWidth:1,borderColor:C.line},sectionHead:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:10},sectionTitle:{fontSize:15,fontWeight:"700",color:C.text},muted:{color:C.muted,fontSize:12},stockRow:{flexDirection:"row",alignItems:"center",paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.line},stockName:{color:C.text,fontSize:14,fontWeight:"700"},stockCode:{color:C.muted,fontSize:11,marginTop:3},price:{fontSize:17,fontWeight:"800"},change:{fontSize:12,marginTop:3},alertButton:{marginLeft:12,paddingVertical:7,paddingHorizontal:10,borderRadius:7,backgroundColor:"#332A18"},addRow:{flexDirection:"row",alignItems:"center",marginTop:12},input:{flex:1,minHeight:42,color:C.text,backgroundColor:C.panel2,borderColor:C.line,borderWidth:1,borderRadius:8,paddingHorizontal:10,marginVertical:5},goldButton:{backgroundColor:C.gold,paddingHorizontal:15,paddingVertical:11,borderRadius:8,marginLeft:8,alignItems:"center",justifyContent:"center"},goldButtonText:{color:"#11151B",fontWeight:"800",fontSize:12},goldButtonFull:{backgroundColor:C.gold,padding:14,borderRadius:9,alignItems:"center",marginTop:8,marginBottom:12},empty:{color:C.muted,fontSize:12,paddingVertical:12},inline:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:6,marginTop:12},pill:{paddingVertical:7,paddingHorizontal:10,borderRadius:7,borderWidth:1,borderColor:C.line,backgroundColor:C.panel2,marginRight:6,marginBottom:7},pillActive:{borderColor:C.gold,backgroundColor:"#2B2519"},pillText:{color:C.muted,fontSize:11},note:{fontSize:11,color:C.muted,lineHeight:18,marginTop:8},foot:{fontSize:10,color:C.muted,textAlign:"center",marginTop:2},nav:{height:62,backgroundColor:"#0D1219",borderTopWidth:1,borderTopColor:C.line,flexDirection:"row",alignItems:"center",justifyContent:"space-around",paddingBottom:3},navItem:{flex:1,alignItems:"center",justifyContent:"center"},navIcon:{fontSize:20,marginBottom:2},navText:{fontSize:10},back:{color:C.gold,fontSize:13,marginBottom:14},bigPrice:{color:C.gold,fontSize:28,fontWeight:"800",marginTop:8,marginBottom:4},wrap:{flexDirection:"row",flexWrap:"wrap",alignItems:"center"},chartBox:{height:150,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",padding:10,marginBottom:12},barCol:{flex:1,height:"100%",justifyContent:"flex-end",alignItems:"center"},candle:{width:6,borderRadius:2,minHeight:8},infoLine:{color:C.text,fontSize:11,paddingVertical:5},ruleRow:{flexDirection:"row",alignItems:"center",paddingVertical:8,borderBottomWidth:1,borderBottomColor:C.line},dayChip:{flexDirection:"row",alignItems:"center",backgroundColor:C.panel2,borderRadius:7,paddingHorizontal:7,marginRight:5,marginBottom:8},dayInput:{color:C.text,width:30,padding:4,textAlign:"center"},page:{flex:1}
+ root:{flex:1,backgroundColor:C.bg},main:{flex:1},content:{padding:16,paddingBottom:26},topLine:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:18},brand:{fontSize:27,fontWeight:"800",color:C.gold,letterSpacing:2},subBrand:{color:C.muted,fontSize:11,marginTop:3},pageTitle:{fontSize:23,fontWeight:"800",color:C.gold,marginBottom:18},marketStrip:{backgroundColor:C.panel,borderRadius:10,padding:11,marginBottom:14,borderWidth:1,borderColor:C.line},marketLabel:{fontSize:11,color:C.gold,marginBottom:4},marketText:{fontSize:12,color:C.muted},section:{backgroundColor:C.panel,borderRadius:12,padding:13,marginBottom:13,borderWidth:1,borderColor:C.line},sectionHead:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:10},sectionTitle:{fontSize:15,fontWeight:"700",color:C.text},muted:{color:C.muted,fontSize:12},stockRow:{flexDirection:"row",alignItems:"center",paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.line},stockName:{color:C.text,fontSize:14,fontWeight:"700"},stockCode:{color:C.muted,fontSize:11,marginTop:3},price:{fontSize:17,fontWeight:"800"},change:{fontSize:12,marginTop:3},alertButton:{marginLeft:12,paddingVertical:7,paddingHorizontal:10,borderRadius:7,backgroundColor:"#332A18"},addRow:{flexDirection:"row",alignItems:"center",marginTop:12},input:{flex:1,minHeight:42,color:C.text,backgroundColor:C.panel2,borderColor:C.line,borderWidth:1,borderRadius:8,paddingHorizontal:10,marginVertical:5},goldButton:{backgroundColor:C.gold,paddingHorizontal:15,paddingVertical:11,borderRadius:8,marginLeft:8,alignItems:"center",justifyContent:"center"},goldButtonText:{color:"#11151B",fontWeight:"800",fontSize:12},goldButtonFull:{backgroundColor:C.gold,padding:14,borderRadius:9,alignItems:"center",marginTop:8,marginBottom:12},empty:{color:C.muted,fontSize:12,paddingVertical:12},inline:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:6,marginTop:12},pill:{paddingVertical:7,paddingHorizontal:10,borderRadius:7,borderWidth:1,borderColor:C.line,backgroundColor:C.panel2,marginRight:6,marginBottom:7},pillActive:{borderColor:C.gold,backgroundColor:"#2B2519"},pillText:{color:C.muted,fontSize:11},note:{fontSize:11,color:C.muted,lineHeight:18,marginTop:8},foot:{fontSize:10,color:C.muted,textAlign:"center",marginTop:2},nav:{height:62,backgroundColor:"#0D1219",borderTopWidth:1,borderTopColor:C.line,flexDirection:"row",alignItems:"center",justifyContent:"space-around",paddingBottom:3},navItem:{flex:1,alignItems:"center",justifyContent:"center"},navIcon:{fontSize:20,marginBottom:2},navText:{fontSize:10},back:{color:C.gold,fontSize:13,marginBottom:14},bigPrice:{color:C.gold,fontSize:28,fontWeight:"800",marginTop:8,marginBottom:4},wrap:{flexDirection:"row",flexWrap:"wrap",alignItems:"center"},chartBox:{height:150,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",padding:10,marginBottom:12},barCol:{flex:1,height:"100%",justifyContent:"flex-end",alignItems:"center"},candle:{width:6,borderRadius:2,minHeight:8},detailHeader:{flexDirection:"row",alignItems:"center",justifyContent:"space-between",marginBottom:12},pricePanel:{backgroundColor:C.panel,borderRadius:12,padding:14,marginBottom:12,borderWidth:1,borderColor:C.line},detailPrice:{fontSize:34,fontWeight:"900"},detailChange:{fontSize:15,fontWeight:"700",marginTop:3,marginBottom:12},quoteGrid:{flexDirection:"row",flexWrap:"wrap",borderTopWidth:1,borderTopColor:C.line,paddingTop:10},quoteCell:{width:"33.33%",paddingVertical:7},quoteValue:{color:C.text,fontSize:12,marginTop:3},chartLegend:{flexDirection:"row",justifyContent:"space-between",marginBottom:8},candleChart:{height:140,backgroundColor:C.panel2,borderRadius:8,flexDirection:"row",alignItems:"stretch",justifyContent:"space-around",paddingHorizontal:5,position:"relative",overflow:"hidden"},candleSlot:{flex:1,height:118,marginTop:8,position:"relative",alignItems:"center"},wick:{position:"absolute",width:1.5},candleBody:{position:"absolute",width:5,borderWidth:0.5,borderColor:"#0B1118"},volumeChart:{height:48,backgroundColor:C.panel2,marginTop:2,marginBottom:12,flexDirection:"row",alignItems:"flex-end",justifyContent:"space-around",paddingHorizontal:5},volumeSlot:{flex:1,alignItems:"center",justifyContent:"flex-end",height:"100%"},volumeBar:{width:5,backgroundColor:C.blue,minHeight:2},marketIntro:{backgroundColor:C.panel,borderRadius:10,padding:13,marginBottom:12,borderWidth:1,borderColor:C.line},marketIntroTitle:{color:C.gold,fontSize:17,fontWeight:"800",marginBottom:4},sectorHeader:{flexDirection:"row",paddingVertical:9,borderBottomWidth:1,borderBottomColor:C.line},sectorHeadText:{flex:1,color:C.muted,fontSize:11,textAlign:"right"},sectorRow:{flexDirection:"row",alignItems:"center",paddingVertical:13,borderBottomWidth:1,borderBottomColor:C.line},sectorName:{flex:1,color:C.text,fontSize:13,fontWeight:"700"},sectorUnavailable:{flex:2,color:C.muted,fontSize:11,textAlign:"right"},infoLine:{color:C.text,fontSize:11,paddingVertical:5},ruleRow:{flexDirection:"row",alignItems:"center",paddingVertical:8,borderBottomWidth:1,borderBottomColor:C.line},dayChip:{flexDirection:"row",alignItems:"center",backgroundColor:C.panel2,borderRadius:7,paddingHorizontal:7,marginRight:5,marginBottom:8},dayInput:{color:C.text,width:30,padding:4,textAlign:"center"},page:{flex:1}
 });
 export default App;
