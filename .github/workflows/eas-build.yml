@@ -1,18 +1,24 @@
-name: Build Xiaomi Android APK
+name: Build Dingbeishi Android APK
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - main
+      - dingbeishi-v1
+    paths:
+      - 'dingbeishi/**'
+      - '.github/workflows/eas-build.yml'
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build APK with Expo EAS
+    name: Build Dingbeishi APK with Expo EAS
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dingbeishi
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -35,4 +41,4 @@ jobs:
         run: eas init --force --non-interactive
 
       - name: Build Android APK
-        run: eas build --platform android --profile preview --non-interactive --no-wait
+        run: eas build --platform android --profile preview --non-interactive
