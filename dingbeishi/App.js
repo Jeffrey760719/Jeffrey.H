@@ -49,7 +49,7 @@ const calcIndicatorValues = (rows) => {
   const sd = tail.length === 20 && mid != null
     ? Math.sqrt(tail.reduce((sum,v)=>sum+Math.pow(v-mid,2),0)/20) : null;
   return {
-    "MA3":avg(3),"MA7":avg(7),"MA20":mid,"MA30":avg(30),"MA60":avg(60),
+    "MA3":avg(3),"MA7":avg(7),"MA20":mid,"MA30":avg(30),
     "BOLL上轨":mid!=null&&sd!=null?mid+2*sd:null,
     "BOLL中轨":mid,
     "BOLL下轨":mid!=null&&sd!=null?mid-2*sd:null
@@ -77,7 +77,7 @@ function App() {
   const [triggered,setTriggered] = useState({});
   const [boards,setBoards] = useState(["沪深主板"]);
   const [condition,setCondition] = useState("均线平行向上");
-  const [maDays,setMaDays] = useState(["3","7","20","30","60"]);
+  const [maDays,setMaDays] = useState(["3","7","20","30"]);
   const [capital,setCapital] = useState("100000");
   const [simStock,setSimStock] = useState("sh600519");
   const [simQty,setSimQty] = useState("100");
@@ -414,7 +414,7 @@ function App() {
     setScanLoading(true);
     setScanResults([]);
     const periods = maDays.map(x=>Math.max(2,Math.min(120,parseInt(x,10)||0)));
-    const required = condition.startsWith("2条")?2:condition.startsWith("3条")?3:condition.startsWith("4条")?4:condition.startsWith("5条")?5:0;
+    const required = condition.startsWith("2条")?2:condition.startsWith("3条")?3:condition.startsWith("4条")?4:0;
     const results = [];
     let failed = 0;
     try {
@@ -474,7 +474,7 @@ function App() {
       <Section title="MA / BOLL 指标预警">
         <Text style={s.muted}>选择自选股与指标，保存时先计算参考价；之后每次监控检查都会重新读取最新日K并重算MA/BOLL参考值。</Text>
         <View style={s.wrap}>{stocks.map(x=><Pill key={x.code} label={x.name} active={indicatorCode===x.code} onPress={()=>setIndicatorCode(x.code)}/>)}</View>
-        <View style={s.wrap}>{["MA3","MA7","MA20","MA30","MA60","BOLL上轨","BOLL中轨","BOLL下轨"].map(x=><Pill key={x} label={x} active={indicatorName===x} onPress={()=>setIndicatorName(x)}/>)}</View>
+        <View style={s.wrap}>{["MA3","MA7","MA20","MA30","BOLL上轨","BOLL中轨","BOLL下轨"].map(x=><Pill key={x} label={x} active={indicatorName===x} onPress={()=>setIndicatorName(x)}/>)}</View>
         <View style={s.wrap}>{["向上触及","向下触及"].map(x=><Pill key={x} label={x} active={indicatorDirection===x} onPress={()=>setIndicatorDirection(x)}/>)}</View>
         <View style={s.addRow}>
           <View style={{flex:1}}><Text style={s.muted}>下偏差 %</Text><TextInput value={indicatorBelow} onChangeText={setIndicatorBelow} keyboardType="decimal-pad" style={s.input}/></View>
@@ -517,7 +517,7 @@ function App() {
       <View style={s.wrap}>{["均线","BOLL","均线/BOLL"].map(x=><Pill key={x} label={x} active={indicator===x} onPress={()=>setIndicator(x)}/>)}</View>
       <Text style={s.note}>显示口径：日/周/月K免费接口为前复权；分钟K线需要付费档位。图表为当前阶段的简化走势展示。</Text>
       <Text style={s.infoLine}>MA3 {fmt(ma(3))}　MA7 {fmt(ma(7))}　MA20 {fmt(ma(20))}</Text>
-      <Text style={s.infoLine}>MA30 {fmt(ma(30))}　MA60 {fmt(ma(60))}</Text>
+      <Text style={s.infoLine}>MA30 {fmt(ma(30))}</Text>
       <Text style={s.infoLine}>BOLL中轨 {fmt(bollMid)}　上轨 {fmt(bollMid!=null&&bollStd!=null?bollMid+2*bollStd:null)}　下轨 {fmt(bollMid!=null&&bollStd!=null?bollMid-2*bollStd:null)}</Text>
     </Section>
     <TouchableOpacity style={s.goldButtonFull} onPress={()=>{if(!stocks.some(x=>x.code===selected?.code))setStocks(v=>[...v,selected]);setTab("自选股");}}><Text style={s.goldButtonText}>＋ 加入自选股</Text></TouchableOpacity>
@@ -526,8 +526,8 @@ function App() {
   const renderPicker = () => <ScrollView contentContainerStyle={s.content}>
     <Text style={s.pageTitle}>选股器</Text>
     <Section title="选股范围（自选股内筛选）"><View style={s.wrap}>{["沪深主板","创业板","科创板","北交所"].map(x=><Pill key={x} label={x} active={scanBoards.includes(x)} onPress={()=>setScanBoards(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x])}/>)}</View><Text style={s.note}>当前免费版只扫描已加入自选股的股票。全市场股票清单接口属于付费端点，暂不自动调用，避免产生费用。</Text></Section>
-    <Section title="均线条件"><View style={s.wrap}>{["3","7","20","30","60"].map((x,i)=><View key={x} style={s.dayChip}><Text style={s.muted}>MA</Text><TextInput value={maDays[i]} onChangeText={v=>setMaDays(old=>old.map((d,k)=>k===i?v:d))} keyboardType="number-pad" style={s.dayInput}/></View>)}</View>
-      {["2条均线平行向上","3条均线平行向上","4条均线平行向上","5条均线平行向上","均线箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}
+    <Section title="均线条件"><View style={s.wrap}>{["3","7","20","30"].map((x,i)=><View key={x} style={s.dayChip}><Text style={s.muted}>MA</Text><TextInput value={maDays[i]} onChangeText={v=>setMaDays(old=>old.map((d,k)=>k===i?v:d))} keyboardType="number-pad" style={s.dayInput}/></View>)}</View>
+      {["2条均线平行向上","3条均线平行向上","4条均线平行向上","均线箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}
     </Section>
     <Section title="BOLL条件"><View style={s.wrap}>{["BOLL向上运行","BOLL箱体运行"].map(x=><Pill key={x} label={x} active={condition===x} onPress={()=>setCondition(x)}/>)}</View></Section>
     <TouchableOpacity style={s.goldButtonFull} onPress={executeScan} disabled={scanLoading}><Text style={s.goldButtonText}>{scanLoading?"正在扫描自选股…":"执行指标选股"}</Text></TouchableOpacity><Section title="扫描结果" right={<Text style={s.muted}>{scanResults.length}只符合</Text>}>{scanResults.length?scanResults.map(x=><Text key={x.code} style={s.infoLine}>{x.name}（{x.code}）　收盘 ¥{fmt(x.price)}　上行均线 {x.maCount}条　BOLL宽度 {fmt(x.bollWidth)}%</Text>):<Text style={s.empty}>设置条件后点击执行指标选股；扫描结果仅来自当前自选股。</Text>}</Section>
