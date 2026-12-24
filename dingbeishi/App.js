@@ -512,7 +512,7 @@ function App() {
       </Section>
       <Text style={s.note}>说明：免费数据源报价约每5分钟刷新一次。所选监控间隔只决定检查缓存报价的频率，不会提高行情源刷新速度。MA/BOLL参考值会在每次监控检查时依据最新日K重新计算；报价本身仍按行情源更新频率刷新，监控间隔不会强制提高报价刷新速度。</Text>
     </Section>
-    <Text style={s.foot}>数据更新：{lastUpdate || "等待首次连接"} · 免费行情存在延迟及额度限制</Text>
+    <Text style={s.foot}>数据更新：{lastUpdate || "等待首次连接"} · 免费行情存在延迟及额度限制 · 版本 1.0.1</Text>
   </ScrollView>;
 
   const renderDetail = () => {
