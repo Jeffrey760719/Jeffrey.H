@@ -1,4 +1,5 @@
 name: Build Dingbeishi Android APK
+# Release version: 1.0.1 (Android versionCode 2)
 
 on:
   workflow_dispatch:
