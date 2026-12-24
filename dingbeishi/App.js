@@ -515,17 +515,47 @@ function App() {
   const renderDetail = () => {
     const quote=quotes[selected?.code] || {};
     const rows=klines.slice().reverse();
-    const nums=(key,alt)=>rows.map(x=>Number(x[key] ?? (alt?x[alt]:undefined))).filter(v=>Number.isFinite(v));
-    const closes=rows.map(x=>Number(x.last ?? x.close)).filter(v=>Number.isFinite(v)&&v>0);
-    const lows=nums("low","最低价"), highs=nums("high","最高价");
-    const chartMin=lows.length?Math.min(...lows): (closes.length?Math.min(...closes):0);
-    const chartMax=highs.length?Math.max(...highs):(closes.length?Math.max(...closes):0);
+    const chartRows=rows.slice(-30);
+    const valueOf=(item,key,alt)=>Number(item?.[key] ?? (alt?item?.[alt]:undefined));
+    const closes=chartRows.map(x=>valueOf(x,"last","close"));
+    const lows=chartRows.map(x=>valueOf(x,"low","最低价")).filter(v=>Number.isFinite(v)&&v>0);
+    const highs=chartRows.map(x=>valueOf(x,"high","最高价")).filter(v=>Number.isFinite(v)&&v>0);
+    const rolling=(values,n,index)=>{
+      if(index+1<n)return null;
+      const sample=values.slice(index-n+1,index+1);
+      if(sample.length!==n||sample.some(v=>!Number.isFinite(v)||v<=0))return null;
+      return sample.reduce((a,b)=>a+b,0)/n;
+    };
+    const maSeries={3:[],7:[],20:[],30:[]};
+    const bollSeries={upper:[],middle:[],lower:[]};
+    chartRows.forEach((item,i)=>{
+      Object.keys(maSeries).forEach(key=>maSeries[key].push(rolling(closes,Number(key),i)));
+      if(i>=19){
+        const sample=closes.slice(i-19,i+1);
+        if(sample.every(v=>Number.isFinite(v)&&v>0)){
+          const mean=sample.reduce((a,b)=>a+b,0)/20;
+          const sd=Math.sqrt(sample.reduce((sum,v)=>sum+Math.pow(v-mean,2),0)/20);
+          bollSeries.middle.push(mean);bollSeries.upper.push(mean+2*sd);bollSeries.lower.push(mean-2*sd);
+        }else{bollSeries.middle.push(null);bollSeries.upper.push(null);bollSeries.lower.push(null);}
+      }else{bollSeries.middle.push(null);bollSeries.upper.push(null);bollSeries.lower.push(null);}
+    });
+    const showMA=indicator==="均线"||indicator==="均线/BOLL";
+    const showBoll=indicator==="BOLL"||indicator==="均线/BOLL";
+    const visibleValues=[...maSeries[3],...maSeries[7],...maSeries[20],...maSeries[30],...(showBoll?[...bollSeries.upper,...bollSeries.middle,...bollSeries.lower]:[])].filter(v=>Number.isFinite(v)&&v>0);
+    const validCloses=closes.filter(v=>Number.isFinite(v)&&v>0);
+    const rawMin=lows.length?Math.min(...lows):(validCloses.length?Math.min(...validCloses):0);
+    const rawMax=highs.length?Math.max(...highs):(validCloses.length?Math.max(...validCloses):0);
+    const chartMin=Math.min(rawMin,...(visibleValues.length?visibleValues:[rawMin]));
+    const chartMax=Math.max(rawMax,...(visibleValues.length?visibleValues:[rawMax]));
     const span=Math.max(chartMax-chartMin,0.01);
-    const avg=n=>closes.length>=n?closes.slice(-n).reduce((a,b)=>a+b,0)/n:null;
-    const mid=avg(20), tail=closes.slice(-20);
-    const sd=tail.length===20&&mid!=null?Math.sqrt(tail.reduce((a,v)=>a+Math.pow(v-mid,2),0)/20):null;
+    const allCloses=rows.map(x=>valueOf(x,"last","close"));
+    const avg=n=>rolling(allCloses,n,allCloses.length-1);
+    const mid=avg(20), tail=allCloses.slice(-20);
+    const sd=tail.length===20&&tail.every(v=>Number.isFinite(v)&&v>0)&&mid!=null?Math.sqrt(tail.reduce((a,v)=>a+Math.pow(v-mid,2),0)/20):null;
     const up=Number(quote.change)>=0;
     const volumeRows=rows.slice(-24);
+    const chartY=value=>((chartMax-value)/span*118);
+    const renderIndicatorDots=(values,color,key)=>values.map((value,i)=>Number.isFinite(value)&&value>0?<View key={key+i} style={{position:"absolute",left:(chartRows.length>1?i/(chartRows.length-1)*100:0)+"%",top:Math.max(0,Math.min(116,chartY(value))),width:4,height:4,borderRadius:2,backgroundColor:color,zIndex:5}}/>:null);
     const maxVol=Math.max(1,...volumeRows.map(x=>Number(x.volume||x.vol)||0));
     return <ScrollView contentContainerStyle={s.content}>
       <TouchableOpacity onPress={()=>setTab("自选股")}><Text style={s.back}>‹ 返回自选股</Text></TouchableOpacity>
@@ -546,7 +576,7 @@ function App() {
       <Section title={periodLabel(period)+" 走势"}>
         <View style={s.chartLegend}><Text style={s.muted}>红涨 · 绿跌</Text><Text style={s.muted}>{rows.length?("共 "+rows.length+" 根K线"):"等待K线数据"}</Text></View>
         <View style={s.candleChart}>
-          {busy?<ActivityIndicator color={C.gold}/>:rows.length?rows.slice(-30).map((item,i)=>{
+          {busy?<ActivityIndicator color={C.gold}/>:chartRows.length?chartRows.map((item,i)=>{
             const o=Number(item.open ?? item.first ?? item.last ?? item.close);
             const cl=Number(item.last ?? item.close);
             const hi=Number(item.high ?? Math.max(o,cl));
@@ -563,11 +593,21 @@ function App() {
               <View style={[s.candleBody,{top:Math.max(0,bodyTop),height:bodyHeight,backgroundColor:rising?C.red:C.green}]}/>
             </View>;
           }):<Text style={s.empty}>暂无K线数据，请检查免费接口返回情况</Text>}
+          {!busy&&chartRows.length>0&&<View pointerEvents="none" style={{...StyleSheet.absoluteFillObject}}>
+            {showMA&&renderIndicatorDots(maSeries[3], "#F5D76E","ma3-")}
+            {showMA&&renderIndicatorDots(maSeries[7], "#58C7E8","ma7-")}
+            {showMA&&renderIndicatorDots(maSeries[20], "#B78BFF","ma20-")}
+            {showMA&&renderIndicatorDots(maSeries[30], "#FFFFFF","ma30-")}
+            {showBoll&&renderIndicatorDots(bollSeries.upper, "#FF9F43","boll-u-")}
+            {showBoll&&renderIndicatorDots(bollSeries.middle, "#58C7E8","boll-m-")}
+            {showBoll&&renderIndicatorDots(bollSeries.lower, "#FF9F43","boll-l-")}
+          </View>}
         </View>
         <View style={s.volumeChart}>
           {volumeRows.map((item,i)=>{const v=Number(item.volume||item.vol)||0;return <View key={i} style={s.volumeSlot}><View style={[s.volumeBar,{height:Math.max(2,v/maxVol*42)}]}/></View>;})}
         </View>
         <View style={s.wrap}>{["均线","BOLL","均线/BOLL"].map(x=><Pill key={x} label={x} active={indicator===x} onPress={()=>setIndicator(x)}/>)}</View>
+        <Text style={s.infoLine}>图中指标点颜色：MA3黄、MA7蓝、MA20紫、MA30白；BOLL上/下轨橙色、中轨蓝色。</Text>
         <Text style={s.infoLine}>MA3 {fmt(avg(3))}　MA7 {fmt(avg(7))}　MA20 {fmt(mid)}　MA30 {fmt(avg(30))}</Text>
         <Text style={s.infoLine}>BOLL上轨 {fmt(mid!=null&&sd!=null?mid+2*sd:null)}　中轨 {fmt(mid)}　下轨 {fmt(mid!=null&&sd!=null?mid-2*sd:null)}</Text>
         <Text style={s.note}>图表按接口实际返回的开、高、低、收及成交量字段绘制；缺少字段时不伪造数据。分钟K线暂不请求，避免产生费用。</Text>
