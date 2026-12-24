@@ -110,16 +110,34 @@ function App() {
         return {};
       }
       const rows = Array.isArray(j.data) ? j.data : [];
+      // /v1/quote 批量返回多日记录，股票代码字段为 symbol；每只股票只取最新日期一条。
+      const grouped = {};
+      rows.forEach(r => {
+        const symbol = String(r.symbol || r.code || "").toLowerCase();
+        const match = stocks.find(x => x.code === symbol) || (stocks.length === 1 ? stocks[0] : null);
+        if (!match) return;
+        if (!grouped[match.code]) grouped[match.code] = [];
+        grouped[match.code].push(r);
+      });
       const map = {};
-      rows.forEach((r,index) => {
-        const code = String(r.code || r.symbol || "").toLowerCase();
-        const match = stocks.find(x => x.code === code) || (rows.length===1 ? stocks[0] : (rows.length===Math.min(stocks.length,5) ? stocks[index] : null));
-        if (match) {
-          const last = Number(r.last);
-          if (!Number.isFinite(last) || last<=0) return;
-          const prev = Number(r.prev_close || r.pre_close || r.close);
-          map[match.code] = {...r, code:match.code, name:match.name, last, change:Number.isFinite(prev)&&prev>0?(last/prev-1)*100:null};
-        }
+      Object.entries(grouped).forEach(([code, bars]) => {
+        const ordered = bars.slice().sort((a,b) => String(b.date || "").localeCompare(String(a.date || "")));
+        const latest = ordered[0];
+        const quoteDate = String(latest?.date || "").slice(0,10);
+        const previous = ordered.find(row => String(row.date || "").slice(0,10) < quoteDate);
+        const last = Number(latest?.last);
+        const previousClose = Number(previous?.last);
+        if (!Number.isFinite(last) || last <= 0) return;
+        const stock = stocks.find(x => x.code === code);
+        map[code] = {
+          ...latest,
+          code,
+          name: stock?.name || code,
+          last,
+          previousClose: Number.isFinite(previousClose) && previousClose > 0 ? previousClose : null,
+          previousDate: previous ? String(previous.date).slice(0,10) : null,
+          change: Number.isFinite(previousClose) && previousClose > 0 ? (last/previousClose-1)*100 : null
+        };
       });
       if (!Object.keys(map).length) {
         setQuotes({});
@@ -215,15 +233,15 @@ function App() {
           if (!(Number(quote?.last)>0) || !/^\d{4}-\d{2}-\d{2}$/.test(quoteDate)) continue;
           const cached=nextBases[stock.code];
           if (!cached || cached.quoteDate!==quoteDate) {
-            try {
-              const kj=await getJson(API+"/kline?code="+encodeURIComponent(stock.code)+"&period=day&count=30");
-              if (kj.stale || kj.degraded) throw new Error("昨收数据滞后");
-              const bars=Array.isArray(kj.data)?kj.data:[];
-              const previous=bars.filter(row=>String(row.date||"").slice(0,10)<quoteDate && Number(row.last)>0)
-                .sort((a,b)=>String(b.date).localeCompare(String(a.date)))[0];
-              if (previous) nextBases[stock.code]={quoteDate,baseDate:String(previous.date).slice(0,10),close:Number(previous.last)};
-              else delete nextBases[stock.code];
-            } catch(e) { /* 昨收取数失败时不使用旧基准触发预警 */ }
+            // 昨收直接取同一 quote 响应中的前一交易日记录，避免 quote 原始价与 kline 前复权价混用。
+            const previousClose=Number(quote.previousClose);
+            const previousDate=String(quote.previousDate || "").slice(0,10);
+            if (Number.isFinite(previousClose) && previousClose>0 &&
+                /^\\d{4}-\\d{2}-\\d{2}$/.test(previousDate) && previousDate<quoteDate) {
+              nextBases[stock.code]={quoteDate,baseDate:previousDate,close:previousClose};
+            } else {
+              delete nextBases[stock.code];
+            }
           }
         }
         setPriceBases(nextBases);
